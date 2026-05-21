@@ -1,0 +1,53 @@
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from database.postgresql.repositories import (
+    ConversationRepository,
+    MessageRepository,
+    OrderRepository,
+    ToolAuditRepository,
+)
+
+"""
+Pattern Unit of Work (UoW) - Coordinatore delle Transazioni
+-----------------------------------------------------------
+Questo modulo implementa il pattern Unit of Work, che funge da unico punto di accesso 
+per la gestione dei dati e delle transazioni atomiche.
+
+Obiettivi principali:
+1. Atomicità (All-or-Nothing): Garantisce che una serie di operazioni (es. salvataggio 
+   di un messaggio e aggiornamento di un ordine) vengano completate con successo 
+   insieme, oppure che nessuna di esse venga applicata in caso di errore.
+
+2. Centralizzazione delle Repository: Raggruppa tutte le repository specifiche 
+   (Conversations, Messages, ToolAudit, Orders) sotto un'unica interfaccia, 
+   iniettando in ognuna la stessa sessione di database.
+
+Metodi chiave:
+- commit(): Conferma tutte le modifiche effettuate durante la transazione corrente 
+  rendendole persistenti nel database.
+- rollback(): Annulla tutte le modifiche pendenti se si verifica un errore, 
+  riportando il database allo stato precedente l'inizio della transazione.
+
+Utilizzo tipico:
+Viene istanziato all'inizio di una richiesta o di un processo logico per gestire 
+il ciclo di vita della sessione in modo coerente e sicuro.
+"""
+
+#Unit of Work. Raggruppa le repository e le transazioni per una singola richiesta.
+class PostgreSQLUnitOfWork:
+    """Groups repositories and transaction boundaries for a single request."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+        self.conversations = ConversationRepository(session)
+        self.messages = MessageRepository(session)
+        self.tool_audit = ToolAuditRepository(session)
+        self.orders = OrderRepository(session)
+
+    #Commit delle transazioni.
+    async def commit(self) -> None:
+        await self.session.commit()
+
+    #Rollback delle transazioni.
+    async def rollback(self) -> None:
+        await self.session.rollback()

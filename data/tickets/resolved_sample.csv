@@ -1,0 +1,6 @@
+ticket_id,created_at,account_id,plan,category,subject,resolution,priority,status
+TCK-1001,2026-02-14T10:12:00Z,ACM-2201,Pro,billing,Duplicate invoice for February,Refund approved and issued to original payment method,medium,resolved
+TCK-1002,2026-02-20T09:05:00Z,ACM-1042,Pro,orders,Order AC-1042 stuck in processing,Order status updated to shipped after queue retry,low,resolved
+TCK-1003,2026-03-01T16:44:00Z,ACM-3308,Enterprise,incident,Production API unavailable in eu-west,Escalated to on-call and mitigated via failover,critical,resolved
+TCK-1004,2026-03-03T08:25:00Z,ACM-9910,Starter,limits,Frequent HTTP 429 errors,Guided customer to optimize retries and upgrade plan,low,resolved
+TCK-1005,2026-03-10T13:30:00Z,ACM-1177,Enterprise,security,Suspicious login from unknown IP,Account locked and security review completed,high,resolved
