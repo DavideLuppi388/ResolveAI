@@ -51,3 +51,6 @@ class PostgreSQLUnitOfWork:
     #Rollback delle transazioni.
     async def rollback(self) -> None:
         await self.session.rollback()
+
+    async def refresh(self) -> None:
+      await self.session.refresh()
