@@ -129,7 +129,7 @@ flowchart TB
 
 ### Planned
 
-- Document ingestion (PDF, Markdown, CSV) with chunking and metadata
+- Document ingestion (PDF, docx, CSV) with chunking and metadata
 - Vector indexing in Qdrant with OpenAI embeddings
 - Hybrid retrieval with query expansion and citation enforcement
 - Versioned prompts and low-confidence refusal guardrails
