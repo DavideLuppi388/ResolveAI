@@ -1,0 +1,32 @@
+question,answer,category
+How do I reset my password?,On the app login screen tap 'Forgot password' and enter your email. The reset link is valid for 30 minutes.,account
+How can I change my email address?,Go to Settings > Profile > Email. You will receive a verification email at the new address and must confirm it.,account
+How do I delete my account?,"Go to Settings > Privacy > Delete account. Your data, including saved maps, is removed within 30 days.",account
+Can I turn on two-factor authentication?,Yes. Go to Settings > Security and enable two-factor authentication with an authenticator app.,account
+Can I share my robot with family members?,Yes. In the app open Robot settings > Share robot and invite up to 5 people by email.,account
+How do I download my invoice?,Open Billing > Invoices and tap the download icon. Invoices are available as PDF files.,billing
+Why was I charged twice?,"A second charge is usually a pending authorization that disappears by itself. Duplicate charges are refunded automatically within 5 business days. If it is still there after 5 business days, contact support.",billing
+Which payment methods do you accept?,"We accept Visa, Mastercard, American Express and PayPal.",billing
+How do I change my payment method?,"Go to Billing > Payment methods, add the new method and set it as default.",billing
+Can I use more than one promo code?,"No. You can use one promo code per order, and it cannot be combined with other offers.",billing
+How long does standard shipping take?,Standard shipping takes 3 to 5 business days.,shipping
+How long does express shipping take?,Express shipping takes 1 to 2 business days. It is available for orders placed before 2 pm Eastern Time.,shipping
+Is shipping free?,Standard shipping is free on orders over $50. Express shipping costs $14.99.,shipping
+How do I track my order?,You receive an email with a tracking number within 24 hours after your order ships. You can also check the Orders page in your account.,shipping
+Which countries do you ship to?,"We ship to the United States, Canada and all EU countries. Express shipping is not available for PO boxes.",shipping
+Can I change my delivery address?,"Before the order ships, go to Orders > Edit address. After the order has shipped, contact support.",shipping
+Can I cancel my order?,"You can cancel within 12 hours of placing the order, from Orders > Cancel. After that, you need to return the product once it is delivered.",shipping
+What is your return policy?,You can return a product within 30 days of delivery. It must come with all accessories and the original packaging.,returns
+How long does a refund take?,Refunds go to the original payment method within 5 to 7 business days after we receive the returned product.,returns
+Who pays for return shipping?,"Return shipping is free for defective or damaged items. For any other return, a flat fee of $9.99 is deducted from the refund.",returns
+Can I exchange my product for another model?,"Yes, within 30 days of delivery. Contact support to start the exchange. Any price difference is charged or refunded.",returns
+Does the ZX-200 work on carpet?,"Yes, on carpets with a pile height up to 20 mm. In Standard mode the robot increases suction automatically on carpet.",product
+Can I use the ZX-200 without Wi-Fi?,"Yes, you can start and stop cleaning with the buttons on the robot. Schedules, maps and no-go zones need the app and a Wi-Fi connection.",product
+Does the ZX-200 work with voice assistants?,"Yes, it works with Amazon Alexa and Google Assistant. Apple Siri is not supported.",product
+How often should I clean the main brush if I have pets?,"If you have pets, clean the main brush once a week, because pet hair tangles quickly.",product
+How many floors can the ZX-200 map?,The ZX-200 can save maps of up to 3 floors.,product
+How long will spare parts be available?,Spare parts are available for at least 5 years after your purchase.,product
+My robot is not charging. What should I do?,"Check that the dock is plugged in and its light is on. Wipe the charging contacts on the dock and the robot with a dry cloth, and make sure the robot sits firmly on the dock.",troubleshooting
+The app shows my robot as offline. What can I do?,"Make sure your router is on and the robot is in range. Restart your router. If the robot is still offline, reconnect it to your Wi-Fi from the app.",troubleshooting
+How do I reset my robot to factory settings?,"Hold the Power and Dock buttons together for 10 seconds. This erases saved maps, schedules and Wi-Fi settings.",troubleshooting
+My robot keeps getting stuck. What can I do?,"Check for cables, tassels and small objects on the floor, and clean the wheels. If the robot shows error E01, a wheel is stuck or lifted. You can also draw a no-go zone around problem areas in the app.",troubleshooting

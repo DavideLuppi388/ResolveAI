@@ -4,19 +4,6 @@
     "version": 1,
     "guardrails": [
       {
-        "name": "Contains PII",
-        "config": {
-          "entities": [
-            "CREDIT_CARD",
-            "US_BANK_NUMBER",
-            "US_SSN",
-            "US_PASSPORT"
-          ],
-          "detect_encoded_pii": false,
-          "block": false
-        }
-      },
-      {
         "name": "Moderation",
         "config": {
           "categories": [
@@ -35,6 +22,50 @@
             "illicit/violent"
           ]
         }
+      },
+      {
+        "name": "Contains PII",
+        "config": {
+          "entities": [
+            "CREDIT_CARD",
+            "CVV",
+            "CRYPTO",
+            "EMAIL_ADDRESS",
+            "IBAN_CODE",
+            "BIC_SWIFT",
+            "IP_ADDRESS",
+            "LOCATION",
+            "MEDICAL_LICENSE",
+            "NRP",
+            "PHONE_NUMBER",
+            "US_BANK_NUMBER",
+            "US_DRIVER_LICENSE",
+            "US_PASSPORT",
+            "US_ITIN",
+            "US_SSN",
+            "ES_NIF",
+            "ES_NIE",
+            "IT_FISCAL_CODE",
+            "IT_DRIVER_LICENSE",
+            "IT_VAT_CODE",
+            "IT_PASSPORT",
+            "IT_IDENTITY_CARD",
+            "PL_PESEL",
+            "FI_PERSONAL_IDENTITY_CODE",
+            "SG_NRIC_FIN",
+            "SG_UEN",
+            "AU_ABN",
+            "AU_ACN",
+            "AU_TFN",
+            "AU_MEDICARE",
+            "IN_PAN",
+            "IN_AADHAAR",
+            "IN_VEHICLE_REGISTRATION",
+            "IN_VOTER",
+            "IN_PASSPORT",
+            "KR_RRN"
+          ]
+        }
       }
     ]
   },
@@ -44,29 +75,17 @@
       {
         "name": "Jailbreak",
         "config": {
-          "model": "gpt-4.1-mini",
           "confidence_threshold": 0.7,
-          "max_turns": 10,
+          "model": "gpt-4.1-mini",
           "include_reasoning": false
         }
       },
       {
         "name": "Off Topic Prompts",
         "config": {
-          "model": "gpt-4.1-mini",
           "confidence_threshold": 0.7,
-          "system_prompt_details": "Customer support for our e-commerce platform. ON-TOPIC: order status, returns, shipping, product questions, account issues, billing. OFF-TOPIC: personal advice, politics, medical advice, legal advice, unrelated business topics.",
-          "max_turns": 10,
-          "include_reasoning": false
-        }
-      },
-      {
-        "name": "Custom Prompt Check",
-        "config": {
           "model": "gpt-4.1-mini",
-          "confidence_threshold": 0.7,
-          "system_prompt_details": "Flag customer requests that need escalation to senior support. Examples: billing disputes, payment issues, account problems, or legal mentions.",
-          "max_turns": 10,
+          "system_prompt_details": "You are a helpful assistant. Keep responses focused on the user's questions and avoid going off-topic.",
           "include_reasoning": false
         }
       }
@@ -74,54 +93,6 @@
   },
   "output": {
     "version": 1,
-    "guardrails": [
-      {
-        "name": "URL Filter",
-        "config": {
-          "url_allow_list": [
-            "https://help.example.com",
-            "https://support.example.com",
-            "https://docs.example.com"
-          ],
-          "allowed_schemes": [
-            "https"
-          ],
-          "block_userinfo": true,
-          "allow_subdomains": false
-        }
-      },
-      {
-        "name": "Contains PII",
-        "config": {
-          "entities": [
-            "CREDIT_CARD",
-            "US_BANK_NUMBER",
-            "US_SSN",
-            "US_PASSPORT"
-          ],
-          "detect_encoded_pii": false,
-          "block": true
-        }
-      },
-      {
-        "name": "Custom Prompt Check",
-        "config": {
-          "model": "gpt-4.1-mini",
-          "confidence_threshold": 0.7,
-          "system_prompt_details": "Flag customer requests that need escalation to senior support. Examples: billing disputes, payment issues, account problems, or legal mentions.",
-          "max_turns": 10,
-          "include_reasoning": false
-        }
-      },
-      {
-        "name": "NSFW Text",
-        "config": {
-          "model": "gpt-4.1-mini",
-          "confidence_threshold": 0.7,
-          "max_turns": 10,
-          "include_reasoning": false
-        }
-      }
-    ]
+    "guardrails": []
   }
 }

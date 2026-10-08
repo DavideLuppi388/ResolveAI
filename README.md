@@ -104,7 +104,7 @@ flowchart TB
 
 | Layer             | Technology                       | Role                                              |
 | ----------------- | -------------------------------- | ------------------------------------------------- |
-| **LLM**           | OpenAI `gpt-4o-mini`             | Chat completions, classification, query rewriting |
+| **LLM**           | OpenAI `gpt-4.1-mini`            | Chat completions, classification, query rewriting |
 | **Embeddings**    | OpenAI `text-embedding-3-small`  | Document and query vectors                        |
 | **Backend**       | Python 3.12, FastAPI             | REST + SSE APIs, agent orchestration              |
 | **Frontend**      | Next.js 15, TypeScript, Tailwind | Chat UI, admin ingest UI                          |

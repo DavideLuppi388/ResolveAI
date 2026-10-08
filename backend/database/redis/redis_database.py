@@ -1,21 +1,53 @@
-import redis
 import hashlib
 import json
+import logging
+
+import redis
+
+logger = logging.getLogger(__name__)
 
 
 class Redis:
-    def __init__(self, url: str):
+    """Cache degli embedding delle query. Se Redis non e' raggiungibile il sistema
+    continua a funzionare (solo piu' lento): la cache non deve mai rompere il retrieval."""
+
+    def __init__(self, url: str, default_ttl: int = 86400):
         self.client = redis.from_url(url=url, decode_responses=False)
+        self.default_ttl = default_ttl
 
-    def set_emb(self, collection: str, query: str, emb_type: str,  emb: list[float], ttl: int = 86400) -> None:
+    def set_emb(
+        self,
+        collection: str,
+        query: str,
+        emb_type: str,
+        emb: list[float] | tuple | list,
+        ttl: int | None = None,
+    ) -> None:
         key = self._make_key(collection, query, emb_type)
-        self.client.set(key, json.dumps(emb), ex=ttl)
+        try:
+            self.client.set(key, json.dumps(emb), ex=ttl or self.default_ttl)
+        except redis.RedisError:
+            logger.warning("Redis unavailable: embedding not cached.")
 
-    def get_emb(self, collection: str, query: str, emb_type: str) -> list[float] | tuple | None:
+    def get_emb(
+        self, collection: str, query: str, emb_type: str
+    ) -> list[float] | list | None:
+        """Dense: list[float]. Sparse: [indices, values] (JSON non distingue lista/tupla,
+        ma l'unpacking `indices, values = ...` funziona uguale)."""
         key = self._make_key(collection, query, emb_type)
-        value = self.client.get(key)
-        return json.loads(value) if value else None
+        try:
+            value = self.client.get(key)
+        except redis.RedisError:
+            logger.warning("Redis unavailable: skipping cache lookup.")
+            return None
+
+        return json.loads(value) if value is not None else None
+
+    @staticmethod
+    def _normalize(query: str) -> str:
+        # "Come resetto la password? " e "come  resetto la password?" -> stessa chiave
+        return " ".join(query.lower().split())
 
     def _make_key(self, collection: str, query: str, emb_type: str) -> str:
-        query_hash = hashlib.md5(query.encode()).hexdigest()
+        query_hash = hashlib.sha256(self._normalize(query).encode("utf-8")).hexdigest()
         return f"emb:{collection}:{emb_type}:{query_hash}"
