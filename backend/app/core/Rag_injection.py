@@ -27,7 +27,7 @@ FAQ_REQUIRED_COLUMNS = {"question", "answer", "category"}
 MIN_CHUNK_CHARS = 30
 
 # Namespace fisso: stesso doc_name -> stesso doc_id, a ogni esecuzione.
-DOC_NAMESPACE = uuid.UUID("6f1c2f0e-8a5e-4c63-9a53-5d6c1d0b7a11")
+DOC_NAMESPACE = uuid.UUID("6f1c2f0e-8a5e-4c63-9a53-5d6c1d0b7a12")
 
 
 # --------------------------------------------------------------------------- #

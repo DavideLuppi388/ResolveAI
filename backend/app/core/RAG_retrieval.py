@@ -81,6 +81,10 @@ def retrieve(
     """
     standalone = _rewrite_query(query, history, openai_client, llm_model)
     queries = _expand_query(standalone, openai_client, llm_model)
+    
+    logger.info("Original query: %s", query)
+    logger.info("Standalone query: %s", standalone)
+    logger.info("Expanded queries: %s", queries)
 
     dense_embs, sparse_embs = _embed_queries(
         queries, redis, collection_name, openai_client, openai_emb_model, bm25_model
@@ -190,6 +194,8 @@ def _embed_queries(
         if dense is not None and sparse is not None:
             dense_by_q[q] = dense
             sparse_by_q[q] = sparse
+            
+            print(f"Cache hit for query: {q}")  # Debug print for cache hits
         else:
             missed.append(q)
 
@@ -277,11 +283,12 @@ def _rerank(
         return []
 
     # Il reranker valuta i primi N candidati (limita costo e latenza)
-    candidates = points[: top_k * 4]
+    candidates = points[:top_k * 3]
     texts = [_point_text(p) for p in candidates]
 
     try:
         scores = reranker(query, texts)
+        
     except Exception:
         logger.exception("Reranker failed, falling back to RRF order.")
         return candidates[:top_k]
@@ -343,20 +350,3 @@ def _build_context(points: list, max_chars: int) -> tuple[str, list[dict]]:
         )
 
     return "\n\n".join(context_parts), sources
-
-
-# --------------------------------------------------------------------------- #
-# Esempio di reranker (Cohere)
-# --------------------------------------------------------------------------- #
-# import cohere
-# co = cohere.Client(settings.cohere_api_key)
-#
-# def cohere_reranker(query: str, texts: list[str]) -> list[float]:
-#     res = co.rerank(model="rerank-multilingual-v3.0", query=query,
-#                     documents=texts, top_n=len(texts))
-#     scores = [0.0] * len(texts)
-#     for r in res.results:
-#         scores[r.index] = r.relevance_score
-#     return scores
-#
-# context, sources = retrieve(..., reranker=cohere_reranker, min_rerank_score=0.3)

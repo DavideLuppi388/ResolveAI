@@ -22,16 +22,16 @@ TOP_K = 3
 SHOW_CONTEXT = True         # True = scrive anche il contesto recuperato
 
 USE_GUARDRAILS = True       # True = input/output controllati da guardrails (streaming disattivato)
-GUARDRAILS_CONFIG = "guardrails_config.json"
+GUARDRAILS_CONFIG = r"backend\guardrails_config.json"  # percorso del file di configurazione guardrails
 
 OUTPUT_FILE = "test.txt"    # tutto l'output viene scritto qui (le run si aggiungono in coda)
 ECHO_TERMINAL = True        # True = mostra l'output anche nel terminale
 
 INGEST = False              # True = carica i file qui sotto prima di far partire la chat
-DOCUMENT_PATH = "test_data/novahome_zx200_manual.pdf"
+DOCUMENT_PATH = r"backend/test_data/novahome_zx200_manual.pdf"
 DOCUMENT_NAME = "ZX-200 User Manual"
 DOCUMENT_TYPE = "manual"
-FAQ_PATH = "test_data/faqs.csv"
+FAQ_PATH = r"backend/test_data/faqs.csv"
 FAQ_NAME = "NovaHome FAQ"
 DATE = "2024-01-15"         # YYYY-MM-DD
 # -----------------------------------------------------------------------------
@@ -77,7 +77,7 @@ def main():
         # Con i guardrails, il client che genera la risposta e' quello "protetto":
         # nessuna chiamata in piu' e nessun controllo separato.
         llm_client = (
-            GuardrailsOpenAI(config=Path(GUARDRAILS_CONFIG)) if USE_GUARDRAILS else openai_client
+            GuardrailsOpenAI(config=Path(GUARDRAILS_CONFIG), api_key=settings.openai_api_key) if USE_GUARDRAILS else openai_client
         )
         deps = RagDeps(
             redis=redis,
@@ -109,8 +109,8 @@ def main():
                     result = answer_question(query, history, deps, on_token=lambda t: say(t, end=""))
                     say()
             except GuardrailTripwireTriggered as e:
-                # Il messaggio bloccato NON entra nella cronologia
-                say(f"[Blocked by guardrails] {e}")
+                info = getattr(getattr(e, "guardrail_result", None), "info", {}) or {}
+                say(f"[Blocked by guardrails] {info.get('guardrail_name', 'unknown check')}")
                 continue
 
             if result.sources:
