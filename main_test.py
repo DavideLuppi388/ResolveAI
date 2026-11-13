@@ -1,6 +1,7 @@
 import csv
 import json
 import time
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
@@ -10,7 +11,7 @@ from guardrails import GuardrailsOpenAI, GuardrailTripwireTriggered
 from openai import OpenAI
 
 from backend.app.core.config import settings
-from backend.app.core.RAG_injection import inject_document, inject_faq
+from backend.app.core.Rag_injection import inject_document, inject_faq
 from backend.database.qdrant.qdrant_database import Qdrant
 from backend.database.redis.redis_database import Redis
 from backend.app.core.generation import RagDeps, answer_question
@@ -19,6 +20,7 @@ from backend.app.core.generation import RagDeps, answer_question
 MODE = "chat"               # "chat" = domande da terminale | "eval" = valutazione sul CSV
 
 COLLECTION = "resolveAI"
+COMPANY_ID = "novahome"     # stesso id che useremo in Postgres; isola i dati in Qdrant e Redis
 EMB_MODEL = "text-embedding-3-small"
 EMB_DIM = 1536
 LLM_MODEL = "gpt-4.1-mini"
@@ -47,6 +49,13 @@ DOCUMENT_TYPE = "manual"
 FAQ_PATH = r"backend\test_data\faqs.csv"
 FAQ_NAME = "NovaHome FAQ"                 # idem
 DATE = "2024-01-15"         # YYYY-MM-DD
+
+SECOND_COMPANY_ID = "CHicagoDUtchLion"  # per testare l'isolamento dei dati tra aziende diverse
+DOCUMENT_PATH1 = r"backend\test_data\Davide CHIDL FC Player agreement USL2 signed(1).pdf"
+DOCUMENT_NAME1 = "Davide CHIDL FC Player agreement USL2"
+DOCUMENT_TYPE1 = "agreement"
+DATE1 = "2024-01-15" 
+
 # -----------------------------------------------------------------------------
 
 REFUSAL_PHRASES = [
@@ -195,22 +204,33 @@ def run_evaluation(deps, say):
 # ---------------------------------- CHAT -------------------------------------
 def run_chat(deps, say):
     history = []
+    current_company = deps.company_id
 
     while True:
-        query = input("\nYou (quit to exit): ").strip()  # la domanda si scrive nel terminale
+        # Solo per test: prima di ogni domanda si sceglie l'azienda (invio = quella precedente)
+        company_id = input(f"\nCompany id [{current_company}] (quit to exit): ").strip() or current_company
+        if company_id.lower() in {"quit", "exit"}:
+            break
+        if company_id != current_company:
+            history = []  # niente cronologia tra aziende diverse
+            current_company = company_id
+
+        query = input("You (quit to exit): ").strip()  # la domanda si scrive nel terminale
         if not query:
             continue
         if query.lower() in {"quit", "exit"}:
             break
 
-        say(f"\nYou: {query}")  # ...e viene registrata nel file
+        company_deps = replace(deps, company_id=current_company)
+        say(f"\n[company: {current_company}]")
+        say(f"You: {query}")  # ...e viene registrata nel file
         say("Bot: ", end="")
         try:
             if USE_GUARDRAILS:  # niente streaming: la risposta arriva intera
-                result = answer_question(query, history, deps)
+                result = answer_question(query, history, company_deps)
                 say(result.answer)
             else:
-                result = answer_question(query, history, deps, on_token=lambda t: say(t, end=""))
+                result = answer_question(query, history, company_deps, on_token=lambda t: say(t, end=""))
                 say()
         except GuardrailTripwireTriggered as e:
             say(f"[Blocked by guardrails] {e}")  # il messaggio bloccato NON entra nella cronologia
@@ -259,6 +279,7 @@ def main():
             common = dict(
                 qdrant=qdrant,
                 collection_name=COLLECTION,
+                company_id=COMPANY_ID,
                 openai_client=openai_client,
                 openai_model=EMB_MODEL,
                 emb_dim=EMB_DIM,
@@ -272,6 +293,22 @@ def main():
             )
             inject_faq(faq_path=FAQ_PATH, doc_name=FAQ_NAME, **common)
             say("Ingestion finished.")
+            
+            common = dict(
+                qdrant=qdrant,
+                collection_name=COLLECTION,
+                company_id=SECOND_COMPANY_ID,
+                openai_client=openai_client,
+                openai_model=EMB_MODEL,
+                emb_dim=EMB_DIM,
+                bm25_model=bm25,
+                language=LANGUAGE,
+                date=DATE1,
+            )
+            
+            inject_document(
+                document_path=DOCUMENT_PATH1, doc_name=DOCUMENT_NAME1, doc_type=DOCUMENT_TYPE1, **common
+            )
 
         # 2. Client e dipendenze
         # Con i guardrails, il client che genera la risposta e' quello "protetto":
@@ -295,6 +332,7 @@ def main():
             openai_client=openai_client,
             llm_client=llm_client,
             collection_name=COLLECTION,
+            company_id=COMPANY_ID,
             emb_model=EMB_MODEL,
             bm25_model=bm25,
             llm_model=LLM_MODEL,

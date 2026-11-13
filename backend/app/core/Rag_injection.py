@@ -45,6 +45,7 @@ def inject_document(
     doc_type: str,
     language: str,
     date: str,
+    company_id: str,
     batch_size: int = 100,
     chunk_size: int = 1000,
     chunk_overlap: int = 200,
@@ -61,9 +62,10 @@ def inject_document(
         language=language,
         date=date,
         content_hash=_file_hash(path),
+        company_id=company_id,
     )
 
-    chunks = _load_and_chunk_document(path, doc_name, chunk_size, chunk_overlap)
+    chunks =_load_and_chunk_document(path, doc_name, chunk_size, chunk_overlap)
     if not chunks:
         raise ValueError(f"No usable text extracted from '{document_path}'.")
 
@@ -73,7 +75,7 @@ def inject_document(
     dense_inputs = [f"{doc_name}\n{t}" for t in texts]
 
     qdrant.create_collection(collection_name, emb_dim)
-    qdrant.delete_by_doc_id(collection_name, doc_metadata["doc_id"])
+    qdrant.delete_by_doc_id(collection_name, doc_metadata["doc_id"], company_id)
 
     for start in range(0, len(chunks), batch_size):
         end = start + batch_size
@@ -93,6 +95,7 @@ def inject_faq(
     doc_name: str,
     language: str,
     date: str,
+    company_id: str,
     bm25_model: SparseTextEmbedding,
     batch_size: int = 100,
 ) -> None:
@@ -108,6 +111,7 @@ def inject_faq(
         language=language,
         date=date,
         content_hash=_file_hash(path),
+        company_id=company_id,
     )
 
     faq_rows = _load_faq_csv(path)
@@ -117,7 +121,7 @@ def inject_faq(
     ]
 
     qdrant.create_collection(collection_name, emb_dim)
-    qdrant.delete_by_doc_id(collection_name, doc_metadata["doc_id"])
+    qdrant.delete_by_doc_id(collection_name, doc_metadata["doc_id"], company_id)
 
     for start in range(0, len(faq_rows), batch_size):
         end = start + batch_size
@@ -137,14 +141,19 @@ def _build_doc_metadata(
     language: str,
     date: str,
     content_hash: str,
+    company_id: str,
 ) -> dict:
+    if not company_id or not company_id.strip():
+        raise ValueError("company_id is required.")
     try:
         parsed = datetime.strptime(date, "%Y-%m-%d").replace(tzinfo=timezone.utc)
     except ValueError as e:
         raise ValueError(f"'date' must be in YYYY-MM-DD format, got '{date}'.") from e
 
     return {
-        "doc_id": str(uuid.uuid5(DOC_NAMESPACE, doc_name)),  # stabile e deterministico
+        "company_id": company_id,
+        # stabile e deterministico; include l'azienda: stesso doc_name in aziende diverse -> doc_id diversi
+        "doc_id": str(uuid.uuid5(DOC_NAMESPACE, f"{company_id}:{doc_name}")),
         "doc_name": doc_name,
         "source_type": source_type,  # "document" | "faq"
         "doc_type": doc_type,        # "manual", "faq", ...
@@ -285,6 +294,7 @@ def _create_sparse_vector(
 def _build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="Ingest documents / FAQs into Qdrant.")
     p.add_argument("--collection", default="resolveAI")
+    p.add_argument("--company-id", required=True, help="Same id used in Postgres / Redis")
     p.add_argument("--model", default="text-embedding-3-small")
     p.add_argument("--dim", type=int, default=1536)
     p.add_argument("--bm25-language", default="english")
@@ -321,6 +331,7 @@ def main() -> None:
     common = dict(
         qdrant=qdrant,
         collection_name=args.collection,
+        company_id=args.company_id,
         openai_client=client,
         openai_model=args.model,
         emb_dim=args.dim,

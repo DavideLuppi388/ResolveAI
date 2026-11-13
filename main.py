@@ -6,13 +6,14 @@ from guardrails import GuardrailsOpenAI, GuardrailTripwireTriggered
 from openai import OpenAI
 
 from backend.app.core.config import settings
-from backend.app.core.RAG_injection import inject_document, inject_faq
+from backend.app.core.Rag_injection import inject_document, inject_faq
 from backend.database.qdrant.qdrant_database import Qdrant
 from backend.database.redis.redis_database import Redis
 from backend.app.core.generation import RagDeps, answer_question
 
 # ----------------------------- PARAMETRI ------------------------------------
 COLLECTION = "resolveAI"
+COMPANY_ID = "novahome"     # stesso id che useremo in Postgres; isola i dati in Qdrant e Redis
 EMB_MODEL = "text-embedding-3-small"
 EMB_DIM = 1536
 LLM_MODEL = "gpt-4.1-mini"
@@ -59,6 +60,7 @@ def main():
             common = dict(
                 qdrant=qdrant,
                 collection_name=COLLECTION,
+                company_id=COMPANY_ID,
                 openai_client=openai_client,
                 openai_model=EMB_MODEL,
                 emb_dim=EMB_DIM,
@@ -85,6 +87,7 @@ def main():
             openai_client=openai_client,
             llm_client=llm_client,
             collection_name=COLLECTION,
+            company_id=COMPANY_ID,
             emb_model=EMB_MODEL,
             bm25_model=bm25,
             llm_model=LLM_MODEL,

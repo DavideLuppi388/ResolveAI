@@ -75,6 +75,7 @@ class RagDeps:
     openai_client: OpenAI          # embeddings + query rewriting/expansion
     llm_client: object             # answer generation (OpenAI or a guardrails-wrapped client)
     collection_name: str
+    company_id: str
     emb_model: str
     bm25_model: SparseTextEmbedding
     llm_model: str = "gpt-4.1-mini"
@@ -112,6 +113,7 @@ def answer_question(
         query=query,
         redis=deps.redis,
         collection_name=deps.collection_name,
+        company_id=deps.company_id,
         openai_client=deps.openai_client,
         qdrant_client=deps.qdrant,
         openai_emb_model=deps.emb_model,

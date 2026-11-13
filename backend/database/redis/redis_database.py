@@ -17,24 +17,24 @@ class Redis:
 
     def set_emb(
         self,
-        collection: str,
+        company_id: str,
         query: str,
         emb_type: str,
         emb: list[float] | tuple | list,
         ttl: int | None = None,
     ) -> None:
-        key = self._make_key(collection, query, emb_type)
+        key = self._make_key(company_id, query, emb_type)
         try:
             self.client.set(key, json.dumps(emb), ex=ttl or self.default_ttl)
         except redis.RedisError:
             logger.warning("Redis unavailable: embedding not cached.")
 
     def get_emb(
-        self, collection: str, query: str, emb_type: str
+        self, company_id: str, query: str, emb_type: str
     ) -> list[float] | list | None:
         """Dense: list[float]. Sparse: [indices, values] (JSON non distingue lista/tupla,
         ma l'unpacking `indices, values = ...` funziona uguale)."""
-        key = self._make_key(collection, query, emb_type)
+        key = self._make_key(company_id, query, emb_type)
         try:
             value = self.client.get(key)
         except redis.RedisError:
@@ -48,6 +48,6 @@ class Redis:
         # "Come resetto la password? " e "come  resetto la password?" -> stessa chiave
         return " ".join(query.lower().split())
 
-    def _make_key(self, collection: str, query: str, emb_type: str) -> str:
+    def _make_key(self, company_id: str, query: str, emb_type: str) -> str:
         query_hash = hashlib.sha256(self._normalize(query).encode("utf-8")).hexdigest()
-        return f"emb:{collection}:{emb_type}:{query_hash}"
+        return f"emb:{company_id}:{emb_type}:{query_hash}"

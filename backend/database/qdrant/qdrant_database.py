@@ -10,6 +10,7 @@ from qdrant_client.models import (
     FilterSelector,
     Fusion,
     FusionQuery,
+    KeywordIndexParams,
     MatchValue,
     Modifier,
     PayloadSchemaType,
@@ -65,6 +66,12 @@ class Qdrant:
                 field_name=field,
                 field_schema=PayloadSchemaType.KEYWORD,
             )
+        # company_id e' la chiave di multitenancy: indice "tenant" (storage ottimizzato per azienda)
+        self.client.create_payload_index(
+            collection_name=collection_name,
+            field_name="company_id",
+            field_schema=KeywordIndexParams(type="keyword", is_tenant=True),
+        )
         for field in INTEGER_INDEXES:
             self.client.create_payload_index(
                 collection_name=collection_name,
@@ -99,6 +106,7 @@ class Qdrant:
     @staticmethod
     def _base_payload(doc_metadata: dict) -> dict:
         return {
+            "company_id": doc_metadata["company_id"],
             "doc_id": doc_metadata["doc_id"],
             "doc_name": doc_metadata["doc_name"],
             "source_type": doc_metadata["source_type"],
@@ -169,19 +177,22 @@ class Qdrant:
 
         self.client.upsert(collection_name=collection_name, points=points)
 
-    def delete_by_doc_id(self, collection_name: str, doc_id: str) -> None:
-        """Rimuove tutti i punti di un documento (usato prima di reinserire una nuova versione)."""
+    def delete_by_doc_id(self, collection_name: str, doc_id: str, company_id: str) -> None:
+        """Rimuove tutti i punti di un documento di UN'azienda (prima di reinserire una nuova versione)."""
         if not self.collection_exists(collection_name):
             return
         self.client.delete(
             collection_name=collection_name,
             points_selector=FilterSelector(
                 filter=Filter(
-                    must=[FieldCondition(key="doc_id", match=MatchValue(value=doc_id))]
+                    must=[
+                        FieldCondition(key="company_id", match=MatchValue(value=company_id)),
+                        FieldCondition(key="doc_id", match=MatchValue(value=doc_id)),
+                    ]
                 )
             ),
         )
-        logger.info("Deleted existing points for doc_id=%s.", doc_id)
+        logger.info("Deleted existing points for company=%s doc_id=%s.", company_id, doc_id)
 
     # ------------------------------------------------------------------ #
     # Search
@@ -189,6 +200,7 @@ class Qdrant:
     def search(
         self,
         collection_name: str,
+        company_id: str,
         query_embedding_dense: list[float],
         query_embedding_sparse: tuple[list[int], list[float]] | None,
         top_k: int = 5,
@@ -199,6 +211,7 @@ class Qdrant:
         date_from: str | None = None,
     ):
         query_filter = self._build_filter(
+            company_id=company_id,
             source_type=source_type,
             category=category,
             language=language,
@@ -240,13 +253,17 @@ class Qdrant:
 
     def _build_filter(
         self,
+        company_id: str,
         source_type: str | None = None,
         category: str | None = None,
         language: str | None = None,
         doc_type: str | None = None,
         date_from: str | None = None,
-    ) -> Filter | None:
-        conditions = []
+    ) -> Filter:
+        if not company_id:
+            raise ValueError("company_id is required for every search.")
+        # Filtro tenant: sempre presente, e' cio' che isola le aziende.
+        conditions = [FieldCondition(key="company_id", match=MatchValue(value=company_id))]
 
         for key, value in (
             ("source_type", source_type),
@@ -264,4 +281,4 @@ class Qdrant:
             )
             conditions.append(FieldCondition(key="date_ts", range=Range(gte=ts)))
 
-        return Filter(must=conditions) if conditions else None
+        return Filter(must=conditions)

@@ -47,6 +47,7 @@ def retrieve(
     query: str,
     redis: Redis,
     collection_name: str,
+    company_id: str,
     openai_client: OpenAI,
     qdrant_client: Qdrant,
     openai_emb_model: str,
@@ -87,7 +88,7 @@ def retrieve(
     logger.info("Expanded queries: %s", queries)
 
     dense_embs, sparse_embs = _embed_queries(
-        queries, redis, collection_name, openai_client, openai_emb_model, bm25_model
+        queries, redis, company_id, openai_client, openai_emb_model, bm25_model
     )
 
     results_per_query = _search_all(
@@ -95,6 +96,7 @@ def retrieve(
         sparse_embeddings=sparse_embs,
         qdrant_client=qdrant_client,
         collection_name=collection_name,
+        company_id=company_id,
         top_k=candidate_k,
         source_type=source_type,
         category=category,
@@ -175,7 +177,7 @@ def _expand_query(query: str, openai_client: OpenAI, model: str) -> list[str]:
 def _embed_queries(
     queries: list[str],
     redis: Redis,
-    collection_name: str,
+    company_id: str,
     openai_client: OpenAI,
     openai_emb_model: str,
     bm25_model: SparseTextEmbedding,
@@ -189,13 +191,13 @@ def _embed_queries(
     missed: list[str] = []
 
     for q in queries:
-        dense = redis.get_emb(collection_name, q, dense_kind)
-        sparse = redis.get_emb(collection_name, q, sparse_kind)
+        dense = redis.get_emb(company_id, q, dense_kind)
+        sparse = redis.get_emb(company_id, q, sparse_kind)
         if dense is not None and sparse is not None:
             dense_by_q[q] = dense
             sparse_by_q[q] = sparse
             
-            print(f"Cache hit for query: {q}")  # Debug print for cache hits
+            logger.debug("Cache hit for query: %s", q)
         else:
             missed.append(q)
 
@@ -207,8 +209,8 @@ def _embed_queries(
             (r.indices.tolist(), r.values.tolist()) for r in bm25_model.query_embed(missed)
         ]
         for q, d, s in zip(missed, new_dense, new_sparse):
-            redis.set_emb(collection_name, q, dense_kind, d)
-            redis.set_emb(collection_name, q, sparse_kind, s)
+            redis.set_emb(company_id, q, dense_kind, d)
+            redis.set_emb(company_id, q, sparse_kind, s)
             dense_by_q[q] = d
             sparse_by_q[q] = s
 
@@ -224,6 +226,7 @@ def _search_all(
     sparse_embeddings: list[tuple[list[int], list[float]]],
     qdrant_client: Qdrant,
     collection_name: str,
+    company_id: str,
     top_k: int,
     source_type: str | None,
     category: str | None,
@@ -236,6 +239,7 @@ def _search_all(
     def _one(dense_emb, sparse_emb):
         return qdrant_client.search(
             collection_name=collection_name,
+            company_id=company_id,
             query_embedding_dense=dense_emb,
             query_embedding_sparse=sparse_emb,
             top_k=top_k,

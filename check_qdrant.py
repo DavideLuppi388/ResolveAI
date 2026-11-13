@@ -7,7 +7,6 @@ client = QdrantClient(url="http://localhost:6333")
 redis = Redis(url=settings.redis_url)
 redis.client.flushdb()  # cancella tutto il db Redis (solo per test, non in produzione!)
 
-exit()
 
 DELETE_COLLECTION = True  # True = cancella la collezione prima di fare l'iniezione dei documenti
 
