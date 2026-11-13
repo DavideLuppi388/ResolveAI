@@ -1,11 +1,13 @@
-from database.postgresql.repositories.conversation_repository import ConversationRepository
-from database.postgresql.repositories.message_repository import MessageRepository
-from database.postgresql.repositories.order_repository import OrderRepository
-from database.postgresql.repositories.tool_audit_repository import ToolAuditRepository
+from backend.database.postgresql.repositories.company_repository import CompanyRepository
+from backend.database.postgresql.repositories.conversation_repository import ConversationRepository
+from backend.database.postgresql.repositories.document_repository import DocumentRepository
+from backend.database.postgresql.repositories.message_repository import MessageRepository
+from backend.database.postgresql.repositories.user_repository import UserRepository
 
 __all__ = [
+    "CompanyRepository",
     "ConversationRepository",
+    "DocumentRepository",
     "MessageRepository",
-    "OrderRepository",
-    "ToolAuditRepository",
+    "UserRepository",
 ]

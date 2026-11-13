@@ -24,41 +24,43 @@ database/postgresql/
 
 ## Local setup
 
-1. Create database:
-
-```sql
-CREATE DATABASE resolveai;
-```
-then
-```bash
-cd backend
-```
-
-2. Apply SQL migration (recommended):
+1. Start the database (creates the empty `resolveai` database):
 
 ```bash
-psql -h localhost -U postgres -d resolveai -f database/postgresql/migrations/001_initial_schema.sql
-psql -h localhost -U postgres -d resolveai -f database/postgresql/seed/001_orders.sql
+docker compose up -d postgres
 ```
 
-3. Or bootstrap from ORM (development):
-
-```bash
-cd backend
-python -m database.postgresql.bootstrap
-```
-
-4. Configure connection in `backend/.env`:
+2. Connection string in `backend/.env` (see `backend/.env.example`; one `DATABASE_URL=` only):
 
 ```env
-DATABASE_URL=postgresql+asyncpg://postgres:<password>@localhost:5432/resolveai
+DATABASE_URL=postgresql+asyncpg://postgres:postgres@localhost:5433/resolveai
 ```
+
+3. Apply the migrations (from the repo root):
+
+```bash
+alembic upgrade head
+```
+
+After changing a model:
+
+```bash
+alembic revision --autogenerate -m "what changed"   # review the generated file!
+alembic upgrade head
+```
+
+`python -m backend.database.postgresql.bootstrap` (create_all) is only for throwaway databases:
+it does not record a migration version, so Alembic would then try to create the tables again.
 
 ## Tables
 
-| Table            | Purpose                                      |
-| ---------------- | -------------------------------------------- |
-| `conversations`  | Chat sessions and escalation state           |
-| `messages`       | User/assistant/system messages + citations   |
-| `tool_audit_log` | Tool invocation audit trail                  |
-| `orders`         | Mock order records for `lookup_order` tool   |
+| Table             | Purpose                                                                                   |
+| ----------------- | ----------------------------------------------------------------------------------------- |
+| `companies`       | Tenants. `id` is the `company_id` stored in Qdrant payloads and Redis keys                |
+| `users`           | End users and company staff (password stored only as a hash)                             |
+| `company_members` | Which user manages which company, with role `admin` / `editor`                           |
+| `documents`       | Documents and FAQ files per company; `id` is the Qdrant `doc_id`; ingestion `status`     |
+| `conversations`   | Chat sessions, always tied to one company (and optionally a user)                        |
+| `messages`        | User/assistant messages, citations, retrieved chunks, latency, guardrail block, feedback |
+
+Postgres is the source of truth for documents: Qdrant chunks are derived from it.

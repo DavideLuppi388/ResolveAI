@@ -3,30 +3,47 @@ import uuid
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from database.postgresql.models import Conversation
-from database.postgresql.repositories.base import BaseRepository
+from backend.database.postgresql.models import Conversation
+from backend.database.postgresql.repositories.base import BaseRepository
 
-#Repository per le conversazioni.
+
+# Repository per le conversazioni.
 class ConversationRepository(BaseRepository):
     def __init__(self, session: AsyncSession) -> None:
         super().__init__(session)
 
-    #Crea una nuova conversazione.
-    async def create(self, *, escalated: bool = False) -> Conversation:
-        conversation = Conversation(escalated=escalated)
+    # Crea una nuova conversazione per UN'azienda (user_id vuoto = conversazione anonima).
+    async def create(
+        self,
+        *,
+        company_id: uuid.UUID,
+        user_id: uuid.UUID | None = None,
+        title: str | None = None,
+        escalated: bool = False,
+    ) -> Conversation:
+        conversation = Conversation(
+            company_id=company_id, user_id=user_id, title=title, escalated=escalated
+        )
         self._session.add(conversation)
         await self._session.flush()
         await self._session.refresh(conversation)
         return conversation
 
-    #Ottiene una conversazione per ID.
+    # Ottiene una conversazione per ID.
     async def get_by_id(self, conversation_id: uuid.UUID) -> Conversation | None:
-        result = await self._session.execute(
-            select(Conversation).where(Conversation.id == conversation_id),
-        )
-        return result.scalar_one_or_none()
+        return await self._session.get(Conversation, conversation_id)
 
-    #Marca una conversazione come escalata.
+    # Lo storico di un utente con una certa azienda, dalla piu' recente.
+    async def list_by_user(
+        self, *, user_id: uuid.UUID, company_id: uuid.UUID | None = None
+    ) -> list[Conversation]:
+        query = select(Conversation).where(Conversation.user_id == user_id)
+        if company_id is not None:
+            query = query.where(Conversation.company_id == company_id)
+        result = await self._session.execute(query.order_by(Conversation.updated_at.desc()))
+        return list(result.scalars().all())
+
+    # Marca una conversazione come escalata.
     async def mark_escalated(self, conversation_id: uuid.UUID) -> Conversation | None:
         conversation = await self.get_by_id(conversation_id)
         if conversation is None:

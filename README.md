@@ -221,19 +221,29 @@ cd ResolveAI
 
 - Python 3.12+
 - Node.js 22+
-- Docker Desktop (optional but recommended for local services)
+- [uv](https://docs.astral.sh/uv/)
+- Docker Desktop (for PostgreSQL, Qdrant and Redis)
+
+### Local services (PostgreSQL, Qdrant, Redis)
+
+```bash
+docker compose up -d      # avvia i tre servizi (dati nei volumi Docker)
+docker compose ps         # attendi "healthy"
+```
+
+Porte: PostgreSQL `5433`, Qdrant `6333` (REST) / `6334` (gRPC), Redis `6379`.
+`docker compose down` ferma tutto mantenendo i dati; `docker compose down -v` li cancella.
 
 ### Backend
 
-```bash
-cd backend
-python -m venv .venv
-.venv\Scripts\activate
-pip install -e ".[dev]"
-uvicorn app.main:app --reload --port 8000
-```
+Un solo progetto Python (`pyproject.toml` nella root, gestito con [uv](https://docs.astral.sh/uv/)):
 
-Health check: http://localhost:8000/health
+```bash
+uv sync                          # runtime + gruppo dev
+uv sync --group eval             # (opzionale) aggiunge Ragas
+copy backend\.env.example backend\.env   # poi inserisci OPENAI_API_KEY
+python main_test.py
+```
 
 ### Frontend
 

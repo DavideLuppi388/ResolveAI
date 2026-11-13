@@ -1,16 +1,27 @@
-from database.postgresql.models.base import Base
-from database.postgresql.models.conversation import Conversation
-from database.postgresql.models.enums import MessageRole, OrderStatus
-from database.postgresql.models.message import Message
-from database.postgresql.models.order import Order
-from database.postgresql.models.tool_audit_log import ToolAuditLog
+from backend.database.postgresql.models.base import Base
+from backend.database.postgresql.models.company import Company
+from backend.database.postgresql.models.company_member import CompanyMember
+from backend.database.postgresql.models.conversation import Conversation
+from backend.database.postgresql.models.document import Document
+from backend.database.postgresql.models.enums import (
+    CompanyRole,
+    DocumentSourceType,
+    DocumentStatus,
+    MessageRole,
+)
+from backend.database.postgresql.models.message import Message
+from backend.database.postgresql.models.user import User
 
 __all__ = [
     "Base",
+    "Company",
+    "CompanyMember",
+    "CompanyRole",
     "Conversation",
+    "Document",
+    "DocumentSourceType",
+    "DocumentStatus",
     "Message",
     "MessageRole",
-    "Order",
-    "OrderStatus",
-    "ToolAuditLog",
+    "User",
 ]

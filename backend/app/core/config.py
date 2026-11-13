@@ -24,6 +24,7 @@ class Settings(BaseSettings):
         alias="DATABASE_URL",
     )
     cors_origins: str = Field(default="http://localhost:3000", alias="CORS_ORIGINS")
+    debug: bool = Field(default=False, alias="DEBUG")  # usato da database/postgresql/session.py (echo SQL)
 
 
 settings = Settings()

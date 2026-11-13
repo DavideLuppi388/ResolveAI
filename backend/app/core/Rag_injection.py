@@ -49,10 +49,13 @@ def inject_document(
     batch_size: int = 100,
     chunk_size: int = 1000,
     chunk_overlap: int = 200,
-) -> None:
+    doc_id: str | None = None,
+) -> int:
     """Load a PDF / DOCX / TXT, chunk it and store dense + sparse vectors in Qdrant.
 
-    Idempotent: rilanciarlo con lo stesso `doc_name` sostituisce la versione precedente.
+    `doc_id`: id del documento in Postgres (`documents.id`). Se omesso, e' derivato da
+    company_id + doc_name. Idempotente: rilanciarlo con lo stesso doc_id sostituisce la
+    versione precedente. Ritorna il numero di chunk salvati.
     """
     path = _check_file(document_path)
     doc_metadata = _build_doc_metadata(
@@ -63,9 +66,10 @@ def inject_document(
         date=date,
         content_hash=_file_hash(path),
         company_id=company_id,
+        doc_id=doc_id,
     )
 
-    chunks =_load_and_chunk_document(path, doc_name, chunk_size, chunk_overlap)
+    chunks = _load_and_chunk_document(path, doc_name, chunk_size, chunk_overlap)
     if not chunks:
         raise ValueError(f"No usable text extracted from '{document_path}'.")
 
@@ -83,6 +87,7 @@ def inject_document(
         sparse = _create_sparse_vector(texts[start:end], bm25_model)
         qdrant.save_emb_doc(collection_name, chunks[start:end], embeddings, sparse, doc_metadata)
         logger.info("Document '%s': %d/%d chunks stored.", doc_name, min(end, len(chunks)), len(chunks))
+    return len(chunks)
 
 
 def inject_faq(
@@ -98,10 +103,12 @@ def inject_faq(
     company_id: str,
     bm25_model: SparseTextEmbedding,
     batch_size: int = 100,
-) -> None:
+    doc_id: str | None = None,
+) -> int:
     """Load a FAQ CSV and store embeddings (question + answer + category) in Qdrant.
 
-    Idempotent: rilanciarlo con lo stesso `doc_name` sostituisce le FAQ precedenti.
+    `doc_id`: id del documento in Postgres (vedi inject_document). Idempotente: rilanciarlo
+    con lo stesso doc_id sostituisce le FAQ precedenti. Ritorna il numero di FAQ salvate.
     """
     path = _check_file(faq_path)
     doc_metadata = _build_doc_metadata(
@@ -112,6 +119,7 @@ def inject_faq(
         date=date,
         content_hash=_file_hash(path),
         company_id=company_id,
+        doc_id=doc_id,
     )
 
     faq_rows = _load_faq_csv(path)
@@ -129,6 +137,7 @@ def inject_faq(
         sparse = _create_sparse_vector(texts[start:end], bm25_model)
         qdrant.save_emb_faq(collection_name, faq_rows[start:end], embeddings, sparse, doc_metadata)
         logger.info("FAQ '%s': %d/%d rows stored.", doc_name, min(end, len(faq_rows)), len(faq_rows))
+    return len(faq_rows)
 
 
 # --------------------------------------------------------------------------- #
@@ -142,6 +151,7 @@ def _build_doc_metadata(
     date: str,
     content_hash: str,
     company_id: str,
+    doc_id: str | None = None,
 ) -> dict:
     if not company_id or not company_id.strip():
         raise ValueError("company_id is required.")
@@ -152,8 +162,13 @@ def _build_doc_metadata(
 
     return {
         "company_id": company_id,
-        # stabile e deterministico; include l'azienda: stesso doc_name in aziende diverse -> doc_id diversi
-        "doc_id": str(uuid.uuid5(DOC_NAMESPACE, f"{company_id}:{doc_name}")),
+        # Con Postgres: documents.id. Senza: stabile e deterministico, include l'azienda
+        # (stesso doc_name in aziende diverse -> doc_id diversi).
+        "doc_id": (
+            str(uuid.UUID(str(doc_id)))
+            if doc_id
+            else str(uuid.uuid5(DOC_NAMESPACE, f"{company_id}:{doc_name}"))
+        ),
         "doc_name": doc_name,
         "source_type": source_type,  # "document" | "faq"
         "doc_type": doc_type,        # "manual", "faq", ...

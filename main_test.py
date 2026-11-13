@@ -1,6 +1,8 @@
+import asyncio
 import csv
 import json
 import time
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -9,9 +11,12 @@ from fastembed import SparseTextEmbedding
 from fastembed.rerank.cross_encoder import TextCrossEncoder
 from guardrails import GuardrailsOpenAI, GuardrailTripwireTriggered
 from openai import OpenAI
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.pool import NullPool
 
 from backend.app.core.config import settings
-from backend.app.core.Rag_injection import inject_document, inject_faq
+from backend.app.core.document_service import IngestionDeps, ingest_document, ingest_faq
+from backend.database.postgresql.unit_of_work import PostgreSQLUnitOfWork
 from backend.database.qdrant.qdrant_database import Qdrant
 from backend.database.redis.redis_database import Redis
 from backend.app.core.generation import RagDeps, answer_question
@@ -20,7 +25,8 @@ from backend.app.core.generation import RagDeps, answer_question
 MODE = "chat"               # "chat" = domande da terminale | "eval" = valutazione sul CSV
 
 COLLECTION = "resolveAI"
-COMPANY_ID = "novahome"     # stesso id che useremo in Postgres; isola i dati in Qdrant e Redis
+COMPANY_SLUG = "novahome"   # l'azienda vive in Postgres (companies); in Qdrant/Redis si usa il suo UUID
+COMPANY_NAME = "NovaHome"
 EMB_MODEL = "text-embedding-3-small"
 EMB_DIM = 1536
 LLM_MODEL = "gpt-4.1-mini"
@@ -38,11 +44,12 @@ GUARDRAILS_CONFIG =  r"backend\guardrails_config.json"
 OUTPUT_FILE = "test.txt"    # tutto l'output viene scritto qui (le run si aggiungono in coda)
 ECHO_TERMINAL = False        # True = mostra l'output anche nel terminale
 
-EVAL_FILE = r"backend\test_data\eval_questions.csv"
+EVAL_FILE = r"backend\test_data\eval_questions.csv"   # per Chicago: backend\test_data\eval_questions_chicago.csv
+EVAL_COMPANY_SLUG = COMPANY_SLUG   # azienda su cui gira la valutazione (per Chicago: SECOND_COMPANY_SLUG)
 EVAL_RESULTS_FILE = "eval_results.csv"   # una riga per domanda, con risposta e controlli
 EVAL_LIMIT = None           # es. 5 = prova solo le prime 5 domande; None = tutte
 
-INGEST = False              # True = carica i file qui sotto prima di partire
+INGEST = True              # True = carica i file qui sotto prima di partire
 DOCUMENT_PATH = r"backend\test_data\novahome_zx200_manual.pdf"
 DOCUMENT_NAME = "ZX-200 User Manual"      # deve coincidere con source_name nel CSV di valutazione
 DOCUMENT_TYPE = "manual"
@@ -50,7 +57,8 @@ FAQ_PATH = r"backend\test_data\faqs.csv"
 FAQ_NAME = "NovaHome FAQ"                 # idem
 DATE = "2024-01-15"         # YYYY-MM-DD
 
-SECOND_COMPANY_ID = "CHicagoDUtchLion"  # per testare l'isolamento dei dati tra aziende diverse
+SECOND_COMPANY_SLUG = "chicago-dutch-lions"  # per testare l'isolamento dei dati tra aziende diverse
+SECOND_COMPANY_NAME = "Chicago Dutch Lions"
 DOCUMENT_PATH1 = r"backend\test_data\Davide CHIDL FC Player agreement USL2 signed(1).pdf"
 DOCUMENT_NAME1 = "Davide CHIDL FC Player agreement USL2"
 DOCUMENT_TYPE1 = "agreement"
@@ -94,10 +102,14 @@ def _check_cited(row, sources):
 
 
 def _check_facts(row, answer):
-    """Tutti i fatti chiave compaiono nella risposta? (ricerca di testo, senza distinzione maiuscole)"""
+    """Tutti i fatti chiave compaiono nella risposta? (ricerca di testo, senza distinzione maiuscole)
+    "|" separa fatti obbligatori; "#" separa varianti accettate dello stesso fatto (es. "3.000#3,000")."""
     if row["key_facts"] == "REFUSE":
         return None
-    return all(_norm(f) in _norm(answer) for f in row["key_facts"].split("|"))
+    return all(
+        any(_norm(v) in _norm(answer) for v in fact.split("#"))
+        for fact in row["key_facts"].split("|")
+    )
 
 
 def _is_refusal(answer, sources):
@@ -201,19 +213,82 @@ def run_evaluation(deps, say):
     say(f"\nDetails per question: {EVAL_RESULTS_FILE}")
 
 
+# ------------------------------ POSTGRES / INGESTION -------------------------
+@asynccontextmanager
+async def db_uow():
+    """Una Unit of Work con un engine usa e getta (ogni asyncio.run ha il suo event loop)."""
+    engine = create_async_engine(settings.database_url, poolclass=NullPool)
+    try:
+        async with async_sessionmaker(engine, expire_on_commit=False)() as session:
+            yield PostgreSQLUnitOfWork(session)
+    finally:
+        await engine.dispose()
+
+
+async def _ingest_all(ingestion_deps):
+    async with db_uow() as uow:
+        for slug, name in ((COMPANY_SLUG, COMPANY_NAME), (SECOND_COMPANY_SLUG, SECOND_COMPANY_NAME)):
+            if await uow.companies.get_by_slug(slug) is None:
+                await uow.companies.create(slug=slug, name=name, language=LANGUAGE)
+                await uow.commit()
+        nova = await uow.companies.get_by_slug(COMPANY_SLUG)
+        cdl = await uow.companies.get_by_slug(SECOND_COMPANY_SLUG)
+
+        results = [
+            await ingest_document(
+                uow, ingestion_deps, company_id=nova.id, path=DOCUMENT_PATH, doc_name=DOCUMENT_NAME,
+                doc_type=DOCUMENT_TYPE, date=DATE,
+            ),
+            await ingest_faq(
+                uow, ingestion_deps, company_id=nova.id, path=FAQ_PATH, doc_name=FAQ_NAME, date=DATE,
+            ),
+            await ingest_document(
+                uow, ingestion_deps, company_id=cdl.id, path=DOCUMENT_PATH1, doc_name=DOCUMENT_NAME1,
+                doc_type=DOCUMENT_TYPE1, date=DATE1,
+            ),
+        ]
+        return [(d.name, d.status.value, d.chunk_count) for d in results]
+
+
+async def _company_id(slug):
+    async with db_uow() as uow:
+        company = await uow.companies.get_by_slug(slug)
+        return str(company.id) if company else None
+
+
+def company_id_for(slug):
+    """UUID (stringa) dell'azienda in Postgres, o None se lo slug non esiste."""
+    return asyncio.run(_company_id(slug))
+
+
 # ---------------------------------- CHAT -------------------------------------
-def run_chat(deps, say):
+def _guardrail_name(e):
+    """Nome del guardrail scattato (e il suo punteggio, se disponibile)."""
+    info = getattr(getattr(e, "guardrail_result", None), "info", {}) or {}
+    name = info.get("guardrail_name", "unknown check")
+    details = {k: v for k, v in info.items() if k != "guardrail_name"}
+    return f"{name} {details}" if details else name
+
+
+def run_chat(deps, say, default_slug):
     history = []
-    current_company = deps.company_id
+    current_company = default_slug
+    company_ids = {}   # slug -> UUID, per non interrogare Postgres a ogni domanda
 
     while True:
-        # Solo per test: prima di ogni domanda si sceglie l'azienda (invio = quella precedente)
-        company_id = input(f"\nCompany id [{current_company}] (quit to exit): ").strip() or current_company
-        if company_id.lower() in {"quit", "exit"}:
+        # Solo per test: prima di ogni domanda si sceglie l'azienda per slug (invio = quella precedente)
+        slug = input(f"\nCompany slug [{current_company}] (quit to exit): ").strip() or current_company
+        if slug.lower() in {"quit", "exit"}:
             break
-        if company_id != current_company:
+        if slug not in company_ids:
+            company_ids[slug] = company_id_for(slug)
+        if company_ids[slug] is None:
+            company_ids.pop(slug)
+            print(f"Unknown company '{slug}'.")
+            continue
+        if slug != current_company:
             history = []  # niente cronologia tra aziende diverse
-            current_company = company_id
+            current_company = slug
 
         query = input("You (quit to exit): ").strip()  # la domanda si scrive nel terminale
         if not query:
@@ -221,8 +296,8 @@ def run_chat(deps, say):
         if query.lower() in {"quit", "exit"}:
             break
 
-        company_deps = replace(deps, company_id=current_company)
-        say(f"\n[company: {current_company}]")
+        company_deps = replace(deps, company_id=company_ids[current_company])
+        say(f"\n[company: {current_company} = {company_ids[current_company]}]")
         say(f"You: {query}")  # ...e viene registrata nel file
         say("Bot: ", end="")
         try:
@@ -233,7 +308,7 @@ def run_chat(deps, say):
                 result = answer_question(query, history, company_deps, on_token=lambda t: say(t, end=""))
                 say()
         except GuardrailTripwireTriggered as e:
-            say(f"[Blocked by guardrails] {e}")  # il messaggio bloccato NON entra nella cronologia
+            say(f"[Blocked by guardrails] {_guardrail_name(e)}")  # il messaggio bloccato NON entra nella cronologia
             continue
 
         if result.sources:
@@ -274,41 +349,20 @@ def main():
         redis = Redis(url=settings.redis_url)
         bm25 = SparseTextEmbedding(model_name="Qdrant/bm25", language=BM25_LANGUAGE)
 
-        # 1. Ingestion (solo se INGEST = True)
+        # 1. Ingestion (solo se INGEST = True): scrive in Postgres (documents) e in Qdrant
         if INGEST:
-            common = dict(
-                qdrant=qdrant,
-                collection_name=COLLECTION,
-                company_id=COMPANY_ID,
-                openai_client=openai_client,
-                openai_model=EMB_MODEL,
-                emb_dim=EMB_DIM,
-                bm25_model=bm25,
-                language=LANGUAGE,
-                date=DATE,
-            )
             say("Ingestion started...")
-            inject_document(
-                document_path=DOCUMENT_PATH, doc_name=DOCUMENT_NAME, doc_type=DOCUMENT_TYPE, **common
-            )
-            inject_faq(faq_path=FAQ_PATH, doc_name=FAQ_NAME, **common)
-            say("Ingestion finished.")
-            
-            common = dict(
+            ingestion_deps = IngestionDeps(
                 qdrant=qdrant,
-                collection_name=COLLECTION,
-                company_id=SECOND_COMPANY_ID,
                 openai_client=openai_client,
-                openai_model=EMB_MODEL,
-                emb_dim=EMB_DIM,
                 bm25_model=bm25,
-                language=LANGUAGE,
-                date=DATE1,
+                collection_name=COLLECTION,
+                emb_model=EMB_MODEL,
+                emb_dim=EMB_DIM,
             )
-            
-            inject_document(
-                document_path=DOCUMENT_PATH1, doc_name=DOCUMENT_NAME1, doc_type=DOCUMENT_TYPE1, **common
-            )
+            for name, status, chunks in asyncio.run(_ingest_all(ingestion_deps)):
+                say(f"  {name}: {status} ({chunks} chunks)")
+            say("Ingestion finished.")
 
         # 2. Client e dipendenze
         # Con i guardrails, il client che genera la risposta e' quello "protetto":
@@ -332,7 +386,7 @@ def main():
             openai_client=openai_client,
             llm_client=llm_client,
             collection_name=COLLECTION,
-            company_id=COMPANY_ID,
+            company_id=company_id_for(COMPANY_SLUG) or "",   # azienda di default (eval); la chat la sceglie ogni volta
             emb_model=EMB_MODEL,
             bm25_model=bm25,
             llm_model=LLM_MODEL,
@@ -343,9 +397,13 @@ def main():
 
         # 3. Chat oppure valutazione
         if MODE == "eval":
-            run_evaluation(deps, say)
+            eval_company_id = company_id_for(EVAL_COMPANY_SLUG)
+            if eval_company_id is None:
+                raise SystemExit(f"Unknown company '{EVAL_COMPANY_SLUG}': run with INGEST = True first.")
+            say(f"[company: {EVAL_COMPANY_SLUG} = {eval_company_id}]")
+            run_evaluation(replace(deps, company_id=eval_company_id), say)
         else:
-            run_chat(deps, say)
+            run_chat(deps, say, COMPANY_SLUG)
 
         say("\n===== End of run =====")
 

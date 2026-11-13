@@ -4,51 +4,52 @@ import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import Boolean, DateTime, func
+from sqlalchemy import Boolean, DateTime, ForeignKey, String, func
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from database.postgresql.models.base import Base
+from backend.database.postgresql.models.base import Base
 
 if TYPE_CHECKING:
-    from database.postgresql.models.message import Message
-    from database.postgresql.models.tool_audit_log import ToolAuditLog
+    from backend.database.postgresql.models.company import Company
+    from backend.database.postgresql.models.message import Message
+    from backend.database.postgresql.models.user import User
 
-#Il contenitore principale. Raggruppa messaggi e log. 
+
+# Il contenitore principale. Una conversazione riguarda UNA azienda: e' il company_id
+# con cui il RAG filtra Qdrant e Redis.
 class Conversation(Base):
     __tablename__ = "conversations"
-    #id univoco per la conversazione
-    id: Mapped[uuid.UUID] = mapped_column(
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    company_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
-        primary_key=True,
-        default=uuid.uuid4,
+        ForeignKey("companies.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
     )
-    #data di creazione
+    # Vuoto se la conversazione e' anonima o l'utente e' stato cancellato
+    user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    title: Mapped[str | None] = mapped_column(String(255), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
-        server_default=func.now(),
-        nullable=False,
+        DateTime(timezone=True), server_default=func.now(), nullable=False
     )
-    #data di ultima modifica
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
-        server_default=func.now(),
-        onupdate=func.now(),
-        nullable=False,
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
-    #se la conversazione è stata escalata, significa che è stata passata al team di supporto.
+    # Se la conversazione e' stata escalata, e' stata passata al team di supporto.
     escalated: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
-    #relazione con i messaggi. Ogni conversazione può avere molti messaggi.
+    company: Mapped["Company"] = relationship(back_populates="conversations")
+    user: Mapped["User | None"] = relationship(back_populates="conversations")
+    # Cancellando la conversazione si cancellano anche i suoi messaggi.
     messages: Mapped[list["Message"]] = relationship(
-        #back_populates: permette di accedere ai messaggi dalla conversazione e viceversa.
-        back_populates="conversation",
-        #cascade: significa che quando la conversazione viene eliminata, vengono eliminati anche tutti i messaggi.
-        cascade="all, delete-orphan",
-    )
-
-    #relazione con i log delle tools. Ogni conversazione può avere molti log delle tools.
-    tool_audit_logs: Mapped[list["ToolAuditLog"]] = relationship(
         back_populates="conversation",
         cascade="all, delete-orphan",
+        order_by="Message.created_at",
     )

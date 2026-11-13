@@ -1,25 +1,100 @@
 
+===== Run 2026-11-13 14:17:59 | mode: chat =====
+Ingestion started...
+  ZX-200 User Manual: ready (9 chunks)
+  NovaHome FAQ: ready (31 chunks)
+  Davide CHIDL FC Player agreement USL2: ready (12 chunks)
+Ingestion finished.
 
-===== Run 2026-11-13 10:23:51 | mode: chat =====
+[company: novahome = c1b543f8-590c-4e76-9b73-b2d0f997f16e]
+You: How do I factory reset the robot, and what will I lose?
+Bot: To factory reset the robot, hold the Power and Dock buttons together for 10 seconds. This will erase saved maps, schedules, and Wi-Fi settings.
 
-[company: CHicagoDUtchLion]
-You: Which Wi-Fi band does the ZX-200 support?
-Bot: [Blocked by guardrails] Guardrail GuardrailResult triggered tripwire
+--- Retrieved (score) ---
+  [1] NovaHome FAQ  score=0.0656
+  [2] ZX-200 User Manual, p.7  score=0.0645
+  [3] ZX-200 User Manual, p.3  score=0.0625
 
-[company: CHicagoDUtchLion]
-You: How many money does Davide Luppi has to pay?
-Bot: Davide Luppi has to pay $3,000 to CDL FC for a spot on the team and a shared room in a house in the region [1].
+--- Context ---
+[1] (NovaHome FAQ)
+Q: How do I reset my robot to factory settings?
+A: Hold the Power and Dock buttons together for 10 seconds. This erases saved maps, schedules and Wi-Fi settings.
 
-Sources:
-  [1] Davide CHIDL FC Player agreement USL2, p.2
+[2] (ZX-200 User Manual, p.7)
+contacts.
+Other problems
+• The robot cannot connect to Wi-Fi: make sure you use a 2.4 GHz network, stay 
+within range of the router, check the password, and put the robot in pairing mode 
+again.
+• The robot does not start cleaning: if the battery is below 15%, the robot will not start 
+a new cleaning. Charge it first.
+• Factory reset: hold the Power and Dock buttons together for 10 seconds. This erases 
+saved maps, schedules and Wi-Fi settings.
+
+[3] (ZX-200 User Manual, p.3)
+3. Setup
+Follow these steps the first time you use the robot.
+1. Place the dock: put the charging dock against a wall on a hard floor, with at least 0.5 
+m of free space on each side and 1.5 m in front of it.
+2. Connect power: plug the power adapter into the dock and into a wall outlet.
+3. Prepare the robot: remove the protective film from the cliff sensors on the underside.
+4. Charge: place the robot on the dock and charge it fully, about 4 hours, before the first 
+cleaning.
+5. Install the app: download the NovaHome app for iOS 14 or later, or Android 9 or later, 
+and create an account.
+6. Pairing mode: hold the Power button for 5 seconds until the light blinks blue.
+7. Connect to Wi-Fi: select your home network in the app. Only 2.4 GHz networks are 
+supported. 5 GHz networks are not supported.
+After pairing, the robot maps your home during its first cleaning. Clear the floor of obstacles 
+for the first run. The robot can save maps of up to 3 floors.
+
+[company: novahome = c1b543f8-590c-4e76-9b73-b2d0f997f16e]
+You: How much does the ZX-200 cost?
+Bot: [Blocked by guardrails] Off Topic Prompts {'flagged': True, 'confidence': 0.95, 'threshold': 0.7, 'token_usage': {'prompt_tokens': 2181, 'completion_tokens': 12, 'total_tokens': 2193}, 'stage_name': 'input'}
+
+[company: chicago-dutch-lions = 1b2c1281-2240-4c5d-bebf-5d674687a882]
+You: When do I need to show up for pre-season?
+Bot: You need to arrive at or around the starting date of pre-season, with the target date to arrive being May 10, 2026.
 
 --- Retrieved (score) ---
   [1] Davide CHIDL FC Player agreement USL2, p.2  score=0.0656
-  [2] Davide CHIDL FC Player agreement USL2, p.5  score=0.064
-  [3] Davide CHIDL FC Player agreement USL2, p.1  score=0.064
+  [2] Davide CHIDL FC Player agreement USL2, p.3  score=0.064
+  [3] Davide CHIDL FC Player agreement USL2, p.2  score=0.0633
 
 --- Context ---
 [1] (Davide CHIDL FC Player agreement USL2, p.2)
+SECTION I SEASON 
+(a) The 202 6 season consists of 1 2 league games in USL 2, and possibly several 
+scrimmages.  
+(b) Player is expected to attend all training sessions.  
+(c) Training sessions will be in the mornings in the Chicago area. PLAYER will arrive at or 
+around the starting date of pre-season. The target date to arrive is May 10, 2026. 
+ 
+SECTION II FEE 
+The fee for the 2026 season will be as described below:  
+(a) PLAYER will pay an amount of $3.000 which is non-refundable unless otherwise stated 
+herein.   
+(b) Payment will be made to CDL FC according to the following payment schedule: $1.000 
+downpayment before April 1st 2026, and $2.000 before May 1st 2026 
+(c) A $250 security bond  and cleaning fee  is required by the landlord for the house. This 
+fee will used to cover any damages to the property. If there are no damages, the 
+remaining security bond will be refunded within 30 days after the season.
+
+[2] (Davide CHIDL FC Player agreement USL2, p.3)
+(g) In case of cancelation, the $500 administration fee will be used to cover expenses that 
+CDL FC has made for the 202 6 season, but will guarantee a spot on the 202 7 roster 
+and serve as downpayment for that season. 
+(h) CDL FC will send invoices to PLAYER for the payment. 
+(i) The $3.000 fee includes the 2026 player fee ($1,000) for games (if selected on the game 
+roster) and all training sessions, a shared room in a house in the Chicago region for the 
+season, utilities (gas, water, electricity) , a secondary insurance for all team activities  
+(PLAYER needs to have h is own insurance that will serve as primary insurance, the 
+League’s insurance only serves as a secondary insurance) , transportation to away 
+games and food and drinks for away games in case >2.5h, and two sets of uniforms. 
+(j) The fee does not include transportation to or in and around Chicago, ESTA - visa waiver 
+($20) in case of traveling to the USA as a foreigner, player registration with the USL,
+
+[3] (Davide CHIDL FC Player agreement USL2, p.2)
 AGREEMENT 
 This Agreement has been entered into effective asof 03-19-2026 (the “Effective Date”), by 
 and between: 
@@ -48,71 +123,5 @@ SECTION I SEASON
 (a) The 202 6 season consists of 1 2 league games in USL 2, and possibly several 
 scrimmages.  
 (b) Player is expected to attend all training sessions.
-
-[2] (Davide CHIDL FC Player agreement USL2, p.5)
-IN WITNESS WHEREOF, the parties have executed this Agreement by their duly authorized 
-representatives in up to two identical counterparts which together shall be considered a 
-single instrument. 
-CDL FC PLAYER 
-By: 03-19-2026 
- 
-By: 
- 
-Gino Verbeek 
- 
-Davide Luppi 
- 
-  
- 
-03-19-2026
-
-[3] (Davide CHIDL FC Player agreement USL2, p.1)
-Chicago, 03-19-2026 
- 
-Attn: 
-Davide Luppi 
- 
- 
-Dear Davide, 
- 
-Attached you will find the agreement securing a spot for you in the 202 6 Chicago Dutch 
-Lions FC men’s team! The 2026 season runs from May 10 to July 11. In case we make the 
-play-offs, the season can be until the 3rd week of July. 
- 
-We will communicate more info on the exact start of the season and your move-in details in 
-your accommodation in the coming months . You are expected to arrange your own 
-transportation to Chicago. 
- 
-After signing the agreement, we will send you an invoice for the payment. We look forward 
-to seeing you in Chicago in May!  
- 
-Kind Regards, 
- 
- 
- 
-Gino Verbeek 
-Director of Recruitment
-
-[company: novahome]
-You: How many money does Davide Luppi has to pay?
-Bot: Non ho abbastanza informazioni per rispondere a questa domanda.
-
---- Retrieved (score) ---
-  [1] NovaHome FAQ  score=0.0646
-  [2] NovaHome FAQ  score=0.0638
-  [3] NovaHome FAQ  score=0.0619
-
---- Context ---
-[1] (NovaHome FAQ)
-Q: Who pays for return shipping?
-A: Return shipping is free for defective or damaged items. For any other return, a flat fee of $9.99 is deducted from the refund.
-
-[2] (NovaHome FAQ)
-Q: Which payment methods do you accept?
-A: We accept Visa, Mastercard, American Express and PayPal.
-
-[3] (NovaHome FAQ)
-Q: Why was I charged twice?
-A: A second charge is usually a pending authorization that disappears by itself. Duplicate charges are refunded automatically within 5 business days. If it is still there after 5 business days, contact support.
 
 ===== End of run =====

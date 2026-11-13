@@ -177,6 +177,21 @@ class Qdrant:
 
         self.client.upsert(collection_name=collection_name, points=points)
 
+    def count_by_doc_id(self, collection_name: str, doc_id: str, company_id: str) -> int:
+        """Quanti punti ha un documento di un'azienda (0 se la collection non esiste)."""
+        if not self.collection_exists(collection_name):
+            return 0
+        return self.client.count(
+            collection_name=collection_name,
+            count_filter=Filter(
+                must=[
+                    FieldCondition(key="company_id", match=MatchValue(value=company_id)),
+                    FieldCondition(key="doc_id", match=MatchValue(value=doc_id)),
+                ]
+            ),
+            exact=True,
+        ).count
+
     def delete_by_doc_id(self, collection_name: str, doc_id: str, company_id: str) -> None:
         """Rimuove tutti i punti di un documento di UN'azienda (prima di reinserire una nuova versione)."""
         if not self.collection_exists(collection_name):

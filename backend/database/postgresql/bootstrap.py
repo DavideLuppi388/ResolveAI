@@ -2,8 +2,8 @@
 
 import asyncio
 
-from database.postgresql.models import Base
-from database.postgresql.session import engine
+from backend.database.postgresql.models import Base
+from backend.database.postgresql.session import engine
 
 
 """

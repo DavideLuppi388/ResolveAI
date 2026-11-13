@@ -1,10 +1,11 @@
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from database.postgresql.repositories import (
+from backend.database.postgresql.repositories import (
+    CompanyRepository,
     ConversationRepository,
+    DocumentRepository,
     MessageRepository,
-    OrderRepository,
-    ToolAuditRepository,
+    UserRepository,
 )
 
 """
@@ -15,11 +16,11 @@ per la gestione dei dati e delle transazioni atomiche.
 
 Obiettivi principali:
 1. Atomicità (All-or-Nothing): Garantisce che una serie di operazioni (es. salvataggio 
-   di un messaggio e aggiornamento di un ordine) vengano completate con successo 
+   di un messaggio e aggiornamento di una conversazione) vengano completate con successo 
    insieme, oppure che nessuna di esse venga applicata in caso di errore.
 
 2. Centralizzazione delle Repository: Raggruppa tutte le repository specifiche 
-   (Conversations, Messages, ToolAudit, Orders) sotto un'unica interfaccia, 
+   (Companies, Users, Documents, Conversations, Messages) sotto un'unica interfaccia, 
    iniettando in ognuna la stessa sessione di database.
 
 Metodi chiave:
@@ -39,10 +40,11 @@ class PostgreSQLUnitOfWork:
 
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
+        self.companies = CompanyRepository(session)
+        self.users = UserRepository(session)
+        self.documents = DocumentRepository(session)
         self.conversations = ConversationRepository(session)
         self.messages = MessageRepository(session)
-        self.tool_audit = ToolAuditRepository(session)
-        self.orders = OrderRepository(session)
 
     #Commit delle transazioni.
     async def commit(self) -> None:
@@ -52,5 +54,3 @@ class PostgreSQLUnitOfWork:
     async def rollback(self) -> None:
         await self.session.rollback()
 
-    async def refresh(self) -> None:
-      await self.session.refresh()

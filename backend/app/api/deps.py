@@ -2,8 +2,8 @@ from collections.abc import AsyncGenerator
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from database.postgresql.session import get_session
-from database.postgresql.unit_of_work import PostgreSQLUnitOfWork
+from backend.database.postgresql.session import get_session
+from backend.database.postgresql.unit_of_work import PostgreSQLUnitOfWork
 
 
 async def get_db_session() -> AsyncGenerator[AsyncSession, None]:

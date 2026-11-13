@@ -1,10 +1,11 @@
 [project]
 name = "resolveai"
 version = "0.1.0"
-description = "Add your description here"
+description = "ResolveAI: multi-company RAG support copilot (ingestion, retrieval, API)"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+    # --- RAG: ingestion & retrieval
     "docx2txt>=0.9",
     "fastembed>=0.8.0",
     "langchain>=1.3.11",
@@ -12,10 +13,54 @@ dependencies = [
     "langchain-text-splitters>=1.1.2",
     "openai>=2.43.0",
     "openai-guardrails>=0.2.1",
-    "pydantic-settings>=2.14.2",
     "pypdf>=6.14.0",
     "python-docx>=1.2.0",
     "qdrant-client[fastembed]>=1.18.0",
     "redis>=8.1.0",
-    "sqlalchemy>=2.0.51",
+    # --- API & agent
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.30.0",
+    "sse-starlette>=2.1.3",
+    "langgraph>=0.2.14",
+    "langchain-openai>=0.1.23",
+    "langsmith>=0.1.107",
+    # --- PostgreSQL & config
+    "sqlalchemy[asyncio]>=2.0.51",
+    "asyncpg>=0.29.0",
+    "greenlet>=3.0.3",
+    "pydantic>=2.8.0",
+    "pydantic-settings>=2.14.2",
+    "alembic>=1.20.1",
 ]
+
+# uv sync                      -> dipendenze di runtime + gruppo "dev"
+# uv sync --group eval         -> aggiunge anche la valutazione (Ragas)
+[dependency-groups]
+dev = [
+    "pytest>=8.3.2",
+    "pytest-asyncio>=0.24.0",
+    "httpx>=0.27.2",
+    "ruff>=0.6.2",
+    "mypy>=1.11.2",
+]
+eval = [
+    "ragas>=0.1.20",
+    "datasets>=2.21.0",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["backend", "backend/app", "backend/database", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+files = ["backend/app", "backend/database"]
