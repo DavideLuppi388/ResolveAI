@@ -1,6 +1,6 @@
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.database.postgresql.models import Conversation
@@ -52,3 +52,8 @@ class ConversationRepository(BaseRepository):
         await self._session.flush()
         await self._session.refresh(conversation)
         return conversation
+
+    # Porta la conversazione in cima allo storico (dopo un nuovo scambio).
+    async def touch(self, conversation: Conversation) -> None:
+        conversation.updated_at = func.now()
+        await self._session.flush()

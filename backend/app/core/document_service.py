@@ -12,8 +12,9 @@ import asyncio
 import logging
 import shutil
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from fastembed import SparseTextEmbedding
@@ -21,10 +22,19 @@ from openai import OpenAI
 
 from backend.app.core.Rag_injection import _file_hash, inject_document, inject_faq
 from backend.database.postgresql.models import Document, DocumentSourceType, DocumentStatus
+from backend.database.postgresql.session import async_session_factory
 from backend.database.postgresql.unit_of_work import PostgreSQLUnitOfWork
 from backend.database.qdrant.qdrant_database import Qdrant
 
 logger = logging.getLogger(__name__)
+
+# Un documento "processing" da piu' di cosi' e' considerato bloccato (server riavviato a meta'):
+# si puo' rilanciare l'indicizzazione.
+PROCESSING_TIMEOUT = timedelta(minutes=15)
+
+
+class DocumentBusyError(Exception):
+    """Il documento e' gia' in indicizzazione."""
 
 
 @dataclass
@@ -33,7 +43,7 @@ class IngestionDeps:
 
     qdrant: Qdrant
     openai_client: OpenAI
-    bm25_model: SparseTextEmbedding
+    bm25_for: Callable[[str], SparseTextEmbedding]   # lingua dell'azienda -> modello BM25
     collection_name: str
     emb_model: str
     emb_dim: int
@@ -112,7 +122,15 @@ async def delete_document(
 # --------------------------------------------------------------------------- #
 # Internals
 # --------------------------------------------------------------------------- #
-async def _ingest(
+async def _ingest(uow, deps, source_type, **kwargs) -> Document:
+    """Registra e poi indicizza nella stessa chiamata (script, test, import da riga di comando)."""
+    document, needs_indexing = await register_document(uow, deps, source_type, **kwargs)
+    if needs_indexing:
+        await index_document(uow, deps, document)
+    return document
+
+
+async def register_document(
     uow: PostgreSQLUnitOfWork,
     deps: IngestionDeps,
     source_type: DocumentSourceType,
@@ -122,10 +140,15 @@ async def _ingest(
     doc_name: str,
     doc_type: str,
     date: str,
-    language: str | None,
-    uploaded_by: uuid.UUID | None,
-    force: bool,
-) -> Document:
+    language: str | None = None,
+    uploaded_by: uuid.UUID | None = None,
+    force: bool = False,
+) -> tuple[Document, bool]:
+    """Fase 1 (veloce): valida, crea/aggiorna la riga, salva l'originale, stato `processing`, commit.
+
+    Ritorna (documento, serve_indicizzare). `False` = file e metadati invariati e chunk gia' in Qdrant.
+    La fase 2 (lenta: embedding OpenAI) e' `index_document`.
+    """
     source = Path(path)
     if not source.is_file():
         raise FileNotFoundError(f"File not found: {path}")
@@ -152,6 +175,10 @@ async def _ingest(
             company_id=company_id, name=doc_name, uploaded_by=uploaded_by, **fields
         )
     else:
+        if document.status == DocumentStatus.PROCESSING and (
+            datetime.now(timezone.utc) - document.updated_at < PROCESSING_TIMEOUT
+        ):
+            raise DocumentBusyError(f"Document '{doc_name}' is already being processed.")
         unchanged = document.status == DocumentStatus.READY and all(
             getattr(document, k) == v for k, v in fields.items() if k != "original_filename"
         )
@@ -163,7 +190,7 @@ async def _ingest(
             )
             if in_qdrant == document.chunk_count:
                 logger.info("Document '%s' unchanged (same hash and metadata): skipped.", doc_name)
-                return document
+                return document, False
             logger.warning(
                 "Document '%s' is 'ready' in Postgres but Qdrant has %d/%d chunks: re-ingesting.",
                 doc_name, in_qdrant, document.chunk_count,
@@ -173,22 +200,28 @@ async def _ingest(
     document.file_path = await asyncio.to_thread(_store_original, source, deps.upload_dir, document)
     await uow.documents.mark_processing(document)
     await uow.commit()  # lo stato "processing" e' visibile subito
+    return document, True
 
+
+async def index_document(uow: PostgreSQLUnitOfWork, deps: IngestionDeps, document: Document) -> Document:
+    """Fase 2 (lenta): legge l'originale salvato, scrive i chunk in Qdrant, stato `ready` o `failed`."""
+    common = _common(deps, document.company_id, document.language)
     try:
-        if source_type == DocumentSourceType.FAQ:
+        if document.source_type == DocumentSourceType.FAQ:
             chunk_count = await asyncio.to_thread(
                 inject_faq,
-                faq_path=str(source), doc_name=doc_name, language=language, date=date,
-                doc_id=str(document.id), **_common(deps, company_id),
+                faq_path=document.file_path, doc_name=document.name, language=document.language,
+                date=document.doc_date.isoformat(), doc_id=str(document.id), **common,
             )
         else:
             chunk_count = await asyncio.to_thread(
                 inject_document,
-                document_path=str(source), doc_name=doc_name, doc_type=doc_type,
-                language=language, date=date, doc_id=str(document.id), **_common(deps, company_id),
+                document_path=document.file_path, doc_name=document.name, doc_type=document.doc_type,
+                language=document.language, date=document.doc_date.isoformat(),
+                doc_id=str(document.id), **common,
             )
     except Exception as e:
-        logger.exception("Ingestion of '%s' failed.", doc_name)
+        logger.exception("Ingestion of '%s' failed.", document.name)
         await uow.documents.mark_failed(document, error=f"{type(e).__name__}: {e}")
         await uow.commit()
         raise
@@ -198,7 +231,20 @@ async def _ingest(
     return document
 
 
-def _common(deps: IngestionDeps, company_id: uuid.UUID) -> dict:
+async def run_indexing(deps: IngestionDeps, company_id: uuid.UUID, document_id: uuid.UUID) -> None:
+    """Per BackgroundTasks: la sessione della richiesta e' gia' chiusa, ne apre una propria.
+    Non solleva mai: l'esito sta in `documents.status` / `documents.error`."""
+    try:
+        async with async_session_factory() as session:
+            uow = PostgreSQLUnitOfWork(session)
+            document = await uow.documents.get(company_id=company_id, document_id=document_id)
+            if document is not None:
+                await index_document(uow, deps, document)
+    except Exception:  # noqa: BLE001 - gia' registrato nel log e nello stato `failed`
+        logger.debug("Background indexing of %s ended with an error.", document_id)
+
+
+def _common(deps: IngestionDeps, company_id: uuid.UUID, language: str) -> dict:
     return dict(
         qdrant=deps.qdrant,
         collection_name=deps.collection_name,
@@ -206,7 +252,7 @@ def _common(deps: IngestionDeps, company_id: uuid.UUID) -> dict:
         openai_client=deps.openai_client,
         openai_model=deps.emb_model,
         emb_dim=deps.emb_dim,
-        bm25_model=deps.bm25_model,
+        bm25_model=deps.bm25_for(language),
     )
 
 

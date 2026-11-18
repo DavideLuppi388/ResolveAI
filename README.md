@@ -239,11 +239,22 @@ Porte: PostgreSQL `5433`, Qdrant `6333` (REST) / `6334` (gRPC), Redis `6379`.
 Un solo progetto Python (`pyproject.toml` nella root, gestito con [uv](https://docs.astral.sh/uv/)):
 
 ```bash
-uv sync                          # runtime + gruppo dev
-uv sync --group eval             # (opzionale) aggiunge Ragas
-copy backend\.env.example backend\.env   # poi inserisci OPENAI_API_KEY
-python main_test.py
+uv sync                                  # runtime + gruppo dev (uv sync --group eval aggiunge Ragas)
+copy backend\.env.example backend\.env   # poi compila OPENAI_API_KEY e JWT_SECRET
+alembic upgrade head                     # crea le tabelle (serve `docker compose up -d`)
+python -m backend.scripts.create_superadmin --email tu@example.com --name "Il Tuo Nome"
+uvicorn backend.app.main:app --reload --port 8000   # oppure: python run_api.py
 ```
+
+Lancia sempre dalla root del repo: eseguire `backend/app/main.py` direttamente dà `No module named 'backend'`.
+
+- Documentazione interattiva (Swagger): http://localhost:8000/docs - "Authorize" con email e password.
+- Health check: http://localhost:8000/health
+- Il superadmin crea le aziende (`POST /companies`) e vi aggiunge lo staff (`POST /companies/{id}/members`);
+  lo staff carica documenti e FAQ (`POST /companies/{id}/documents`); gli utenti fanno domande
+  (`POST /companies/{id}/chat`).
+- Test: `uv run pytest` (usa il database `resolveai_test` nello stesso Postgres del compose).
+- `python main_test.py` resta lo strumento per provare il RAG da terminale (richiede anche `JWT_SECRET`).
 
 ### Frontend
 
@@ -262,6 +273,7 @@ Open http://localhost:3000
 | `OPENAI_API_KEY`    | Chat completions and embeddings |
 | `LANGCHAIN_API_KEY` | LangSmith tracing (optional)    |
 | `DATABASE_URL`      | PostgreSQL connection string    |
+| `JWT_SECRET`        | Firma dei token di accesso (min. 32 caratteri, obbligatorio) |
 | `REDIS_URL`         | Cache connection string         |
 | `QDRANT_URL`        | Qdrant HTTP endpoint            |
 | `QDRANT_API_KEY`    | Qdrant API key (if using cloud) |

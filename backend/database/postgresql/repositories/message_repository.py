@@ -4,7 +4,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.database.postgresql.models import Message, MessageRole
+from backend.database.postgresql.models import Conversation, Message, MessageRole
 from backend.database.postgresql.repositories.base import BaseRepository
 
 
@@ -70,3 +70,12 @@ class MessageRepository(BaseRepository):
         message.feedback = feedback
         await self._session.flush()
         return message
+
+    # Un messaggio, solo se appartiene a una conversazione di quell'utente.
+    async def get_owned(self, message_id: uuid.UUID, user_id: uuid.UUID) -> Message | None:
+        result = await self._session.execute(
+            select(Message)
+            .join(Conversation, Conversation.id == Message.conversation_id)
+            .where(Message.id == message_id, Conversation.user_id == user_id)
+        )
+        return result.scalar_one_or_none()

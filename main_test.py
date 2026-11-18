@@ -355,7 +355,7 @@ def main():
             ingestion_deps = IngestionDeps(
                 qdrant=qdrant,
                 openai_client=openai_client,
-                bm25_model=bm25,
+                bm25_for=lambda _language: bm25,
                 collection_name=COLLECTION,
                 emb_model=EMB_MODEL,
                 emb_dim=EMB_DIM,

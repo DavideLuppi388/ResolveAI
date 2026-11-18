@@ -73,27 +73,33 @@ class DocumentRepository(BaseRepository):
             if not hasattr(document, key):
                 raise AttributeError(f"Document has no field '{key}'")
             setattr(document, key, value)
-        await self._session.flush()
+        await self._flush_and_refresh(document)
         return document
+
+    # `updated_at` ha onupdate: dopo un UPDATE SQLAlchemy lo marca scaduto e rileggerlo fuori da
+    # un await (es. serializzando la risposta) darebbe MissingGreenlet. Si ricarica qui.
+    async def _flush_and_refresh(self, document: Document) -> None:
+        await self._session.flush()
+        await self._session.refresh(document)
 
     # --- ciclo di vita dell'ingestion ----------------------------------------
     async def mark_processing(self, document: Document) -> Document:
         document.status = DocumentStatus.PROCESSING
         document.error = None
-        await self._session.flush()
+        await self._flush_and_refresh(document)
         return document
 
     async def mark_ready(self, document: Document, *, chunk_count: int) -> Document:
         document.status = DocumentStatus.READY
         document.chunk_count = chunk_count
         document.error = None
-        await self._session.flush()
+        await self._flush_and_refresh(document)
         return document
 
     async def mark_failed(self, document: Document, *, error: str) -> Document:
         document.status = DocumentStatus.FAILED
         document.error = error[:2000]
-        await self._session.flush()
+        await self._flush_and_refresh(document)
         return document
 
     # Da chiamare DOPO aver cancellato i punti in Qdrant.

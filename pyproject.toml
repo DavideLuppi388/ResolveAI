@@ -31,6 +31,10 @@ dependencies = [
     "pydantic>=2.8.0",
     "pydantic-settings>=2.14.2",
     "alembic>=1.20.1",
+    "argon2-cffi>=25.1.0",
+    "pyjwt>=2.15.1",
+    "python-multipart>=0.0.32",
+    "email-validator>=2.3.0",
 ]
 
 # uv sync                      -> dipendenze di runtime + gruppo "dev"
@@ -58,7 +62,11 @@ select = ["E", "F", "I", "UP", "B"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+# Un solo event loop per tutta la sessione: il pool asyncpg di SQLAlchemy non sopporta loop diversi.
+asyncio_default_fixture_loop_scope = "session"
+asyncio_default_test_loop_scope = "session"
 testpaths = ["tests"]
+pythonpath = ["."]
 
 [tool.mypy]
 python_version = "3.12"
