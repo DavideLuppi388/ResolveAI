@@ -143,9 +143,12 @@ async def register_document(
     language: str | None = None,
     uploaded_by: uuid.UUID | None = None,
     force: bool = False,
+    original_filename: str | None = None,
 ) -> tuple[Document, bool]:
     """Fase 1 (veloce): valida, crea/aggiorna la riga, salva l'originale, stato `processing`, commit.
 
+    `original_filename`: nome del file come lo ha caricato l'utente (default: nome di `path`, che per
+    un upload e' un temporaneo casuale).
     Ritorna (documento, serve_indicizzare). `False` = file e metadati invariati e chunk gia' in Qdrant.
     La fase 2 (lenta: embedding OpenAI) e' `index_document`.
     """
@@ -166,7 +169,7 @@ async def register_document(
     content_hash = _file_hash(source)
     fields = dict(
         source_type=source_type, doc_type=doc_type, language=language, doc_date=doc_date,
-        original_filename=source.name, content_hash=content_hash,
+        original_filename=original_filename or source.name, content_hash=content_hash,
     )
 
     document = await uow.documents.get_by_name(company_id=company_id, name=doc_name)

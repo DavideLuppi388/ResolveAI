@@ -261,10 +261,13 @@ Lancia sempre dalla root del repo: eseguire `backend/app/main.py` direttamente d
 ```bash
 cd frontend
 npm install
+copy .env.local.example .env.local
 npm run dev
 ```
 
-Open http://localhost:3000
+Open http://localhost:3000 (the API must be running). Pages: login/register (users and companies), chat with a
+company dropdown, company page for uploading documents, admin page to approve new companies. Details in
+[frontend/README.md](frontend/README.md).
 
 ### Environment variables
 

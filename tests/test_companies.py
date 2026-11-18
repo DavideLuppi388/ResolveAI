@@ -21,10 +21,7 @@ async def create_company(client, admin, slug="novahome", name="NovaHome", langua
     return r.json()
 
 
-async def test_only_superadmin_creates_companies(client, make_user):
-    normal = await make_user("normal@example.com")
-    r = await client.post("/companies", json={"slug": "acme", "name": "Acme"}, headers=normal)
-    assert r.status_code == 403
+async def test_creating_a_company_requires_login(client):
     assert (await client.post("/companies", json={"slug": "acme", "name": "Acme"})).status_code == 401
 
 
@@ -93,3 +90,88 @@ async def test_unknown_company_is_404(client):
     admin = await make_superadmin(client)
     r = await client.get("/companies/00000000-0000-0000-0000-000000000000/members", headers=admin)
     assert r.status_code == 404
+
+
+# --------------------------------------------------------------------------- approvazione
+async def test_user_company_is_pending_until_approved(client, make_user):
+    root = await make_superadmin(client)
+    owner = await make_user("owner@example.com")
+    other = await make_user("other@example.com")
+
+    created = await client.post("/companies", json={"slug": "acme", "name": "Acme", "language": "it"}, headers=owner)
+    assert created.status_code == 201
+    acme = created.json()
+    assert acme["is_active"] is False and acme["my_role"] == "admin"
+
+    # in attesa: non e' nella tendina della chat, ma il proprietario la vede tra le sue
+    assert (await client.get("/companies", headers=other)).json() == []
+    mine = (await client.get("/companies/mine", headers=owner)).json()
+    assert [(c["slug"], c["is_active"], c["my_role"]) for c in mine] == [("acme", False, "admin")]
+    assert (await client.get("/companies/mine", headers=other)).json() == []
+
+    # non accetta chat ne' documenti
+    assert (await client.post(f"/companies/{acme['id']}/chat", json={"message": "hi"}, headers=other)).status_code == 404
+    up = await client.post(
+        f"/companies/{acme['id']}/documents", files={"file": ("a.txt", b"hello", "text/plain")},
+        data={"name": "A", "date": "2024-01-01"}, headers=owner,
+    )
+    assert up.status_code == 403 and "not approved" in up.json()["detail"]
+
+    # il superadmin la vede tra le pending e la approva
+    pending = (await client.get("/admin/companies/pending", headers=root)).json()
+    assert [(c["slug"], c["admins"]) for c in pending] == [("acme", ["owner@example.com"])]
+    approved = await client.post(f"/admin/companies/{acme['id']}/approve", headers=root)
+    assert approved.status_code == 200 and approved.json()["is_active"] is True
+
+    assert [c["slug"] for c in (await client.get("/companies", headers=other)).json()] == ["acme"]
+    assert (await client.get("/admin/companies/pending", headers=root)).json() == []
+
+
+async def test_superadmin_creates_active_companies(client):
+    root = await make_superadmin(client)
+    assert (await create_company(client, root))["is_active"] is True
+
+
+async def test_pending_limit_per_user(client, make_user):
+    owner = await make_user("owner@example.com")
+    for i in range(3):
+        assert (await client.post("/companies", json={"slug": f"co-{i}", "name": f"Co {i}"}, headers=owner)).status_code == 201
+    over = await client.post("/companies", json={"slug": "co-3", "name": "Co 3"}, headers=owner)
+    assert over.status_code == 409
+
+    # un altro utente non e' toccato dal limite
+    other = await make_user("other@example.com")
+    assert (await client.post("/companies", json={"slug": "co-x", "name": "X"}, headers=other)).status_code == 201
+
+
+async def test_duplicate_slug_across_pending_and_active(client, make_user):
+    root = await make_superadmin(client)
+    await create_company(client, root, slug="taken")
+    owner = await make_user("owner@example.com")
+    assert (await client.post("/companies", json={"slug": "taken", "name": "Again"}, headers=owner)).status_code == 409
+
+
+async def test_reject_deletes_only_pending_companies(client, make_user):
+    root = await make_superadmin(client)
+    active = await create_company(client, root)
+    owner = await make_user("owner@example.com")
+    pending = (await client.post("/companies", json={"slug": "acme", "name": "Acme"}, headers=owner)).json()
+
+    assert (await client.delete(f"/admin/companies/{active['id']}", headers=root)).status_code == 409   # attiva: no
+    assert (await client.delete(f"/admin/companies/{pending['id']}", headers=root)).status_code == 204
+    assert (await client.get("/companies/mine", headers=owner)).json() == []
+    assert (await client.delete(f"/admin/companies/{pending['id']}", headers=root)).status_code == 404
+
+
+async def test_admin_endpoints_are_superadmin_only(client, make_user):
+    root = await make_superadmin(client)
+    owner = await make_user("owner@example.com")
+    pending = (await client.post("/companies", json={"slug": "acme", "name": "Acme"}, headers=owner)).json()
+    for method, url in (
+        ("GET", "/admin/companies/pending"),
+        ("POST", f"/admin/companies/{pending['id']}/approve"),
+        ("DELETE", f"/admin/companies/{pending['id']}"),
+    ):
+        assert (await client.request(method, url, headers=owner)).status_code == 403   # nemmeno il proprietario
+        assert (await client.request(method, url)).status_code == 401
+    assert (await client.get("/admin/companies/pending", headers=root)).status_code == 200

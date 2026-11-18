@@ -202,3 +202,18 @@ async def test_delete_keeps_row_if_qdrant_fails(client, make_user, ingest):
     client._transport.app.state.resolve.qdrant.delete_by_doc_id = broken
     assert (await client.delete(f"/companies/{cid}/documents/{doc['id']}", headers=editor)).status_code == 502
     assert (await client.get(f"/companies/{cid}/documents/{doc['id']}", headers=editor)).status_code == 200
+
+
+async def test_original_filename_is_the_users_not_the_temporary_one(client, make_user, ingest):
+    _, company, editor = await setup(client, make_user)
+    cid = company["id"]
+    doc = (await upload(client, editor, cid, name="Manual", filename="My Manual v2.pdf")).json()
+    assert doc["original_filename"] == "My Manual v2.pdf"
+
+    # un nome con cartelle non diventa mai un percorso
+    evil = (await upload(client, editor, cid, name="Evil", filename="..\..\secret/evil.pdf")).json()
+    assert evil["original_filename"] == "evil.pdf"
+
+    # il reindex non lo sostituisce col nome della copia salvata (<id>.pdf)
+    again = (await client.post(f"/companies/{cid}/documents/{doc['id']}/reindex", headers=editor)).json()
+    assert again["original_filename"] == "My Manual v2.pdf"

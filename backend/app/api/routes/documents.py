@@ -1,7 +1,7 @@
 import asyncio
 import logging
 import uuid
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Literal
 
 from fastapi import (
@@ -44,6 +44,12 @@ ALLOWED_EXTENSIONS = {
     DocumentSourceType.FAQ: {".csv"},
 }
 CHUNK = 1024 * 1024
+
+
+def _require_approved(company: Company) -> None:
+    """Un'azienda in attesa di approvazione non accetta documenti: cosi' non ha mai chunk in Qdrant."""
+    if not company.is_active:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Company not approved yet.")
 
 
 async def _get_document(uow: PostgreSQLUnitOfWork, company: Company, document_id: uuid.UUID) -> Document:
@@ -94,6 +100,7 @@ async def upload_document(
     """Carica un documento (PDF/DOCX/TXT) o un CSV di FAQ. Risponde subito con `status=processing`:
     l'indicizzazione continua in background, la UI legge lo stato da GET .../documents/{id}.
     Ricaricare lo stesso `name` crea una nuova versione."""
+    _require_approved(company)
     kind = DocumentSourceType(source_type)
     extension = Path(file.filename or "").suffix.lower()
     if extension not in ALLOWED_EXTENSIONS[kind]:
@@ -112,6 +119,8 @@ async def upload_document(
             company_id=company.id, path=str(temp), doc_name=name.strip(),
             doc_type="faq" if kind == DocumentSourceType.FAQ else doc_type,
             date=date, language=language, uploaded_by=user.id,
+            # Solo il nome, senza cartelle (anche con separatori Windows): e' un'etichetta, mai un percorso.
+            original_filename=PureWindowsPath(file.filename or "").name[:255] or None,
         )
     except DocumentBusyError as e:
         raise HTTPException(status.HTTP_409_CONFLICT, str(e)) from e
@@ -152,6 +161,7 @@ async def reindex_document(
     state: AppState = Depends(get_state),
 ) -> Document:
     """Rifa l'indicizzazione dall'originale gia' salvato (es. dopo un errore o una collection svuotata)."""
+    _require_approved(company)
     document = await _get_document(uow, company, document_id)
     if not document.file_path or not Path(document.file_path).is_file():
         raise HTTPException(status.HTTP_409_CONFLICT, "The original file is no longer available: upload it again.")
@@ -162,6 +172,7 @@ async def reindex_document(
             company_id=company.id, path=document.file_path, doc_name=document.name,
             doc_type=document.doc_type, date=document.doc_date.isoformat(),
             language=document.language, uploaded_by=user.id, force=True,
+            original_filename=document.original_filename,   # path e' la copia salvata (<id>.<ext>)
         )
     except DocumentBusyError as e:
         raise HTTPException(status.HTTP_409_CONFLICT, str(e)) from e

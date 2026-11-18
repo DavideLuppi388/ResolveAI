@@ -59,25 +59,30 @@ class Qdrant:
         self._ensure_payload_indexes(collection_name)
 
     def _ensure_payload_indexes(self, collection_name: str) -> None:
-        # create_payload_index e' sicuro da richiamare piu' volte sullo stesso campo
+        # Ogni create_payload_index costa ~2 secondi anche se l'indice esiste gia': si creano
+        # solo quelli che mancano (cosi' un'ingestion su una collection pronta non li ripete).
+        existing = set((self.client.get_collection(collection_name).payload_schema or {}).keys())
         for field in KEYWORD_INDEXES:
-            self.client.create_payload_index(
-                collection_name=collection_name,
-                field_name=field,
-                field_schema=PayloadSchemaType.KEYWORD,
-            )
+            if field not in existing:
+                self.client.create_payload_index(
+                    collection_name=collection_name,
+                    field_name=field,
+                    field_schema=PayloadSchemaType.KEYWORD,
+                )
         # company_id e' la chiave di multitenancy: indice "tenant" (storage ottimizzato per azienda)
-        self.client.create_payload_index(
-            collection_name=collection_name,
-            field_name="company_id",
-            field_schema=KeywordIndexParams(type="keyword", is_tenant=True),
-        )
-        for field in INTEGER_INDEXES:
+        if "company_id" not in existing:
             self.client.create_payload_index(
                 collection_name=collection_name,
-                field_name=field,
-                field_schema=PayloadSchemaType.INTEGER,
+                field_name="company_id",
+                field_schema=KeywordIndexParams(type="keyword", is_tenant=True),
             )
+        for field in INTEGER_INDEXES:
+            if field not in existing:
+                self.client.create_payload_index(
+                    collection_name=collection_name,
+                    field_name=field,
+                    field_schema=PayloadSchemaType.INTEGER,
+                )
 
     def collection_exists(self, collection_name: str) -> bool:
         return self.client.collection_exists(collection_name)

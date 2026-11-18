@@ -3,21 +3,37 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 
 from backend.app.api.deps import (
+    get_company,
     get_current_user,
     get_unit_of_work,
     require_company_admin,
     require_superadmin,
 )
-from backend.app.models.company import CompanyCreate, CompanyOut, MemberAdd, MemberOut
+from backend.app.models.company import (
+    CompanyCreate,
+    CompanyOut,
+    MemberAdd,
+    MemberOut,
+    PendingCompanyOut,
+)
 from backend.database.postgresql.models import Company, CompanyRole, User
 from backend.database.postgresql.unit_of_work import PostgreSQLUnitOfWork
 
 router = APIRouter(prefix="/companies", tags=["companies"])
+admin_router = APIRouter(prefix="/admin", tags=["admin"])
+
+# Anti-spam: quante aziende in attesa di approvazione puo' avere un utente alla volta.
+MAX_PENDING_PER_USER = 3
 
 
 def _out(company: Company, role: CompanyRole | None) -> CompanyOut:
     return CompanyOut(
-        id=company.id, slug=company.slug, name=company.name, language=company.language, my_role=role
+        id=company.id,
+        slug=company.slug,
+        name=company.name,
+        language=company.language,
+        is_active=company.is_active,
+        my_role=role,
     )
 
 
@@ -26,7 +42,7 @@ async def list_companies(
     user: User = Depends(get_current_user),
     uow: PostgreSQLUnitOfWork = Depends(get_unit_of_work),
 ) -> list[CompanyOut]:
-    """Le aziende tra cui l'utente puo' scegliere per fare domande."""
+    """Le aziende (approvate) tra cui l'utente puo' scegliere per fare domande."""
     roles = await uow.users.get_company_roles(user.id)
     return [
         _out(c, CompanyRole.ADMIN if user.is_superadmin else roles.get(c.id))
@@ -34,15 +50,38 @@ async def list_companies(
     ]
 
 
+@router.get("/mine", response_model=list[CompanyOut])
+async def my_companies(
+    user: User = Depends(get_current_user),
+    uow: PostgreSQLUnitOfWork = Depends(get_unit_of_work),
+) -> list[CompanyOut]:
+    """Le aziende che l'utente gestisce, ANCHE quelle in attesa di approvazione."""
+    roles = await uow.users.get_company_roles(user.id)
+    return [_out(c, roles[c.id]) for c in await uow.companies.list_by_ids(list(roles))]
+
+
 @router.post("", response_model=CompanyOut, status_code=status.HTTP_201_CREATED)
 async def create_company(
     body: CompanyCreate,
-    user: User = Depends(require_superadmin),
+    user: User = Depends(get_current_user),
     uow: PostgreSQLUnitOfWork = Depends(get_unit_of_work),
 ) -> CompanyOut:
+    """Registra un'azienda. Chi la crea ne diventa admin.
+
+    Il superadmin la crea gia' attiva; per un utente normale resta **in attesa** finche' un
+    superadmin non la approva: fino ad allora non compare nella chat e non accetta documenti.
+    """
     if await uow.companies.get_by_slug(body.slug) is not None:
         raise HTTPException(status.HTTP_409_CONFLICT, "Slug already in use.")
-    company = await uow.companies.create(slug=body.slug, name=body.name, language=body.language)
+    if not user.is_superadmin:
+        if await uow.companies.count_pending_administered_by(user.id) >= MAX_PENDING_PER_USER:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                f"You already have {MAX_PENDING_PER_USER} companies waiting for approval.",
+            )
+    company = await uow.companies.create(
+        slug=body.slug, name=body.name, language=body.language, is_active=user.is_superadmin
+    )
     await uow.users.add_to_company(user_id=user.id, company_id=company.id, role=CompanyRole.ADMIN)
     await uow.commit()
     return _out(company, CompanyRole.ADMIN)
@@ -91,5 +130,57 @@ async def remove_member(
     if role == CompanyRole.ADMIN and await uow.users.count_admins(company.id) <= 1:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Cannot remove the last admin of a company.")
     await uow.users.remove_from_company(user_id=user_id, company_id=company.id)
+    await uow.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# --------------------------------------------------------------------------- #
+# Approvazione delle aziende (solo superadmin)
+# --------------------------------------------------------------------------- #
+@admin_router.get("/companies/pending", response_model=list[PendingCompanyOut])
+async def list_pending_companies(
+    _: User = Depends(require_superadmin),
+    uow: PostgreSQLUnitOfWork = Depends(get_unit_of_work),
+) -> list[PendingCompanyOut]:
+    result = []
+    for company in await uow.companies.list_pending():
+        members = await uow.users.list_members(company.id)
+        result.append(
+            PendingCompanyOut(
+                id=company.id,
+                slug=company.slug,
+                name=company.name,
+                language=company.language,
+                is_active=company.is_active,
+                created_at=company.created_at,
+                admins=[u.email for u, role in members if role == CompanyRole.ADMIN],
+            )
+        )
+    return result
+
+
+@admin_router.post("/companies/{company_id}/approve", response_model=CompanyOut)
+async def approve_company(
+    company: Company = Depends(get_company),
+    _: User = Depends(require_superadmin),
+    uow: PostgreSQLUnitOfWork = Depends(get_unit_of_work),
+) -> CompanyOut:
+    await uow.companies.set_active(company, True)
+    await uow.commit()
+    return _out(company, None)
+
+
+@admin_router.delete("/companies/{company_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def reject_company(
+    company: Company = Depends(get_company),
+    _: User = Depends(require_superadmin),
+    uow: PostgreSQLUnitOfWork = Depends(get_unit_of_work),
+) -> Response:
+    """Rifiuta (cancella) un'azienda in attesa. Le aziende approvate non si cancellano da qui."""
+    if company.is_active:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Only companies waiting for approval can be rejected.")
+    if await uow.documents.list_by_company(company.id):
+        raise HTTPException(status.HTTP_409_CONFLICT, "The company has documents: delete them first.")
+    await uow.companies.delete(company)
     await uow.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)

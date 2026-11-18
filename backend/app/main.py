@@ -40,6 +40,7 @@ def create_app() -> FastAPI:
     app.include_router(health.router)
     app.include_router(auth.router)
     app.include_router(companies.router)
+    app.include_router(companies.admin_router)
     app.include_router(chat.router)
     app.include_router(documents.router)
     return app

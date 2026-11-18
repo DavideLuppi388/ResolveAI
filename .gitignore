@@ -45,3 +45,7 @@ Thumbs.db
 
 # ---- Uploaded originals (user data) ----
 data/uploads/
+
+# ---- Next.js generated files ----
+next-env.d.ts
+*.tsbuildinfo

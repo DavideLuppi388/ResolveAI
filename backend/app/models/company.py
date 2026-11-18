@@ -1,4 +1,5 @@
 import uuid
+from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
@@ -22,6 +23,7 @@ class CompanyOut(BaseModel):
     slug: str
     name: str
     language: str
+    is_active: bool = True   # False = in attesa di approvazione del superadmin
     # Ruolo dell'utente che chiede (None = utente finale, non staff): la UI decide se mostrare "Gestisci"
     my_role: CompanyRole | None = None
 
@@ -36,3 +38,10 @@ class MemberOut(BaseModel):
     email: str
     name: str
     role: CompanyRole
+
+
+class PendingCompanyOut(CompanyOut):
+    """Per il superadmin: chi ha chiesto di registrare l'azienda e quando."""
+
+    admins: list[str] = []   # email degli admin (chi l'ha registrata)
+    created_at: datetime
