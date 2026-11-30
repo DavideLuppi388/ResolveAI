@@ -19,9 +19,26 @@ export interface Company {
   my_role: CompanyRole | null;
 }
 
-export interface PendingCompany extends Company {
-  admins: string[];
+// Una riga della pagina admin: azienda + numeri di utilizzo
+export interface AdminCompany {
+  id: string;
+  slug: string;
+  name: string;
+  language: string;
+  is_active: boolean;
   created_at: string;
+  admins: string[];
+  documents: number;
+  documents_ready: number;
+  documents_failed: number;
+  chunks: number;
+  staff: number;
+  users: number; // utenti distinti che hanno fatto almeno una conversazione
+  conversations: number;
+  messages: number;
+  thumbs_up: number;
+  thumbs_down: number;
+  last_activity: string | null;
 }
 
 export type DocumentStatus = "pending" | "processing" | "ready" | "failed";

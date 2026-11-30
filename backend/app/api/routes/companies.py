@@ -1,3 +1,4 @@
+import logging
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
@@ -5,11 +6,15 @@ from fastapi import APIRouter, Depends, HTTPException, Response, status
 from backend.app.api.deps import (
     get_company,
     get_current_user,
+    get_state,
     get_unit_of_work,
     require_company_admin,
     require_superadmin,
 )
+from backend.app.core.company_service import delete_company, unique_slug
+from backend.app.core.state import AppState
 from backend.app.models.company import (
+    AdminCompanyOut,
     CompanyCreate,
     CompanyOut,
     MemberAdd,
@@ -18,6 +23,8 @@ from backend.app.models.company import (
 )
 from backend.database.postgresql.models import Company, CompanyRole, User
 from backend.database.postgresql.unit_of_work import PostgreSQLUnitOfWork
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/companies", tags=["companies"])
 admin_router = APIRouter(prefix="/admin", tags=["admin"])
@@ -71,8 +78,12 @@ async def create_company(
     Il superadmin la crea gia' attiva; per un utente normale resta **in attesa** finche' un
     superadmin non la approva: fino ad allora non compare nella chat e non accetta documenti.
     """
-    if await uow.companies.get_by_slug(body.slug) is not None:
-        raise HTTPException(status.HTTP_409_CONFLICT, "Slug already in use.")
+    if body.slug is not None:
+        if await uow.companies.get_by_slug(body.slug) is not None:
+            raise HTTPException(status.HTTP_409_CONFLICT, "Slug already in use.")
+        slug = body.slug
+    else:
+        slug = await unique_slug(uow, body.name)   # generato dal nome, mai in conflitto
     if not user.is_superadmin:
         if await uow.companies.count_pending_administered_by(user.id) >= MAX_PENDING_PER_USER:
             raise HTTPException(
@@ -80,7 +91,7 @@ async def create_company(
                 f"You already have {MAX_PENDING_PER_USER} companies waiting for approval.",
             )
     company = await uow.companies.create(
-        slug=body.slug, name=body.name, language=body.language, is_active=user.is_superadmin
+        slug=slug, name=body.name, language=body.language, is_active=user.is_superadmin
     )
     await uow.users.add_to_company(user_id=user.id, company_id=company.id, role=CompanyRole.ADMIN)
     await uow.commit()
@@ -170,17 +181,45 @@ async def approve_company(
     return _out(company, None)
 
 
+@admin_router.get("/companies", response_model=list[AdminCompanyOut])
+async def list_all_companies(
+    _: User = Depends(require_superadmin),
+    uow: PostgreSQLUnitOfWork = Depends(get_unit_of_work),
+) -> list[AdminCompanyOut]:
+    """Tutte le aziende (anche in attesa) con i numeri di utilizzo."""
+    stats = await uow.companies.stats()
+    result = []
+    for company in await uow.companies.list_all():
+        members = await uow.users.list_members(company.id)
+        result.append(
+            AdminCompanyOut(
+                id=company.id,
+                slug=company.slug,
+                name=company.name,
+                language=company.language,
+                is_active=company.is_active,
+                created_at=company.created_at,
+                admins=[u.email for u, role in members if role == CompanyRole.ADMIN],
+                **stats.get(company.id, {}),
+            )
+        )
+    return result
+
+
 @admin_router.delete("/companies/{company_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def reject_company(
+async def remove_company(
     company: Company = Depends(get_company),
     _: User = Depends(require_superadmin),
     uow: PostgreSQLUnitOfWork = Depends(get_unit_of_work),
+    state: AppState = Depends(get_state),
 ) -> Response:
-    """Rifiuta (cancella) un'azienda in attesa. Le aziende approvate non si cancellano da qui."""
-    if company.is_active:
-        raise HTTPException(status.HTTP_409_CONFLICT, "Only companies waiting for approval can be rejected.")
-    if await uow.documents.list_by_company(company.id):
-        raise HTTPException(status.HTTP_409_CONFLICT, "The company has documents: delete them first.")
-    await uow.companies.delete(company)
-    await uow.commit()
+    """Cancella un'azienda con tutti i suoi dati (documenti e chunk, conversazioni, membri, cache).
+    NON si puo' annullare. Serve anche a rifiutare una registrazione in attesa."""
+    try:
+        await delete_company(uow, state.ingestion_deps(), state.redis, company)
+    except Exception as e:  # noqa: BLE001 - Qdrant non raggiungibile: non e' stato cancellato nulla
+        logger.exception("Deleting company %s failed", company.id)
+        raise HTTPException(
+            status.HTTP_502_BAD_GATEWAY, "Could not delete the company: nothing was deleted, try again."
+        ) from e
     return Response(status_code=status.HTTP_204_NO_CONTENT)

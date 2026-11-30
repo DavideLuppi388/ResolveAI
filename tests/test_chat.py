@@ -1,7 +1,5 @@
 import pytest
 
-from backend.app.api.routes import chat as chat_module
-from backend.app.core.generation import GenerationResult
 from tests.test_companies import create_company, make_superadmin
 
 
@@ -14,29 +12,6 @@ class GuardrailTripwireTriggered(Exception):
 
         self.guardrail_result = _Result()
         super().__init__("tripwire")
-
-
-SOURCE = {"index": 1, "doc_name": "ZX-200 User Manual", "source_type": "document", "doc_type": "manual",
-          "category": None, "page": 1, "chunk_index": 0, "score": 0.0651}
-
-
-@pytest.fixture
-def rag(monkeypatch):
-    """Sostituisce answer_question: registra le chiamate e risponde con un risultato finto."""
-    calls = []
-    behavior = {"error": None}
-
-    def fake(query, history, deps):
-        calls.append({"query": query, "history": list(history), "deps": deps})
-        if behavior["error"]:
-            raise behavior["error"]
-        return GenerationResult(
-            answer=f"Answer to: {query} [1]", sources=[SOURCE], context="ctx", retrieved=[SOURCE, {**SOURCE, "index": 2}]
-        )
-
-    monkeypatch.setattr(chat_module, "answer_question", fake)
-    fake.calls, fake.behavior = calls, behavior
-    return fake
 
 
 async def setup(client, make_user):

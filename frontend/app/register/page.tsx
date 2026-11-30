@@ -47,7 +47,7 @@ export default function RegisterPage() {
       return;
     }
     try {
-      await api.createCompany(company.slug, company.name, company.language);
+      await api.createCompany(company.name, company.language);
       await refreshCompanies();
       router.replace("/company");
     } catch (err) {

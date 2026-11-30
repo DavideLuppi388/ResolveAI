@@ -214,6 +214,20 @@ class Qdrant:
         )
         logger.info("Deleted existing points for company=%s doc_id=%s.", company_id, doc_id)
 
+    def delete_by_company(self, collection_name: str, company_id: str) -> None:
+        """Rimuove TUTTI i punti di un'azienda (cancellazione dell'azienda)."""
+        if not self.collection_exists(collection_name):
+            return
+        self.client.delete(
+            collection_name=collection_name,
+            points_selector=FilterSelector(
+                filter=Filter(
+                    must=[FieldCondition(key="company_id", match=MatchValue(value=company_id))]
+                )
+            ),
+        )
+        logger.info("Deleted all points of company=%s.", company_id)
+
     # ------------------------------------------------------------------ #
     # Search
     # ------------------------------------------------------------------ #

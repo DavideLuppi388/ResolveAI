@@ -9,29 +9,6 @@ from backend.database.postgresql.session import async_session_factory
 from tests.test_companies import create_company, make_superadmin
 
 
-# --------------------------------------------------------------------------- finti
-@pytest.fixture
-def ingest(monkeypatch):
-    """Sostituisce inject_document/inject_faq: niente OpenAI/Qdrant veri. Un file che contiene
-    BOOM fa fallire l'indicizzazione. Registra le chiamate."""
-    state = {"calls": [], "fail": False}
-
-    def make(kind, path_arg):
-        def fake(**kw):
-            path = Path(kw[path_arg])
-            state["calls"].append((kind, kw["doc_name"], kw["doc_id"], kw["company_id"]))
-            if state["fail"] or b"BOOM" in path.read_bytes():
-                raise RuntimeError("embedding failed")
-            kw["qdrant"].points[(kw["company_id"], kw["doc_id"])] = 3
-            return 3
-
-        return fake
-
-    monkeypatch.setattr(document_service, "inject_document", make("document", "document_path"))
-    monkeypatch.setattr(document_service, "inject_faq", make("faq", "faq_path"))
-    return state
-
-
 async def staff(client, make_user, email="editor@example.com", slug="novahome"):
     """(headers admin, azienda, headers editor)"""
     admin = await make_superadmin(client, "root@example.com") if slug == "novahome" else None

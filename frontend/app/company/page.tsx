@@ -25,7 +25,7 @@ function RegisterCompany() {
     setError(null);
     setSubmitting(true);
     try {
-      await api.createCompany(draft.slug, draft.name, draft.language);
+      await api.createCompany(draft.name, draft.language);
       await refreshCompanies();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not register the company.");

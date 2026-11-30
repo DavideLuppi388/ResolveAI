@@ -1,10 +1,10 @@
 import type {
+  AdminCompany,
   ChatResponse,
   Company,
   Conversation,
   DocumentItem,
   Message,
-  PendingCompany,
   User,
 } from "./types";
 
@@ -124,12 +124,14 @@ export const api = {
   // aziende
   companies: () => request<Company[]>("/companies"),
   myCompanies: () => request<Company[]>("/companies/mine"),
-  createCompany: (slug: string, name: string, language: string) =>
-    request<Company>("/companies", { method: "POST", json: { slug, name, language } }),
-  pendingCompanies: () => request<PendingCompany[]>("/admin/companies/pending"),
+  // L'ID (slug) lo genera l'API dal nome.
+  createCompany: (name: string, language: string) =>
+    request<Company>("/companies", { method: "POST", json: { name, language } }),
+  adminCompanies: () => request<AdminCompany[]>("/admin/companies"),
   approveCompany: (id: string) =>
     request<Company>(`/admin/companies/${id}/approve`, { method: "POST" }),
-  rejectCompany: (id: string) => request<void>(`/admin/companies/${id}`, { method: "DELETE" }),
+  // Cancella l'azienda con tutti i suoi dati (serve anche a rifiutare una registrazione).
+  deleteCompany: (id: string) => request<void>(`/admin/companies/${id}`, { method: "DELETE" }),
 
   // chat
   chat: (companyId: string, message: string, conversationId: string | null) =>

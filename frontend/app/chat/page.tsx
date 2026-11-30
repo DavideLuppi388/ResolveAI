@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 
 import ChatMessage from "@/components/ChatMessage";
+import CompanyPicker from "@/components/CompanyPicker";
 import RequireAuth from "@/components/RequireAuth";
 import { Alert, inputClass, primaryButton, secondaryButton, Spinner } from "@/components/ui";
 import { api } from "@/lib/api";
@@ -170,21 +171,8 @@ function ChatView() {
     <div className="space-y-4">
       {/* Tendina azienda, in alto */}
       <div className="flex flex-wrap items-center gap-3">
-        <label htmlFor="company" className="text-sm font-medium text-slate-700">
-          Ask questions to
-        </label>
-        <select
-          id="company"
-          className={`${inputClass} !w-auto min-w-64`}
-          value={companyId}
-          onChange={(e) => setCompanyId(e.target.value)}
-        >
-          {companies.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.name}
-            </option>
-          ))}
-        </select>
+        <span className="text-sm font-medium text-slate-700">Ask questions to</span>
+        <CompanyPicker companies={companies} value={companyId} onChange={setCompanyId} />
       </div>
 
       <div className="grid gap-4 md:grid-cols-[16rem_1fr]">

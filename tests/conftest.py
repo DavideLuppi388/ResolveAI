@@ -69,12 +69,28 @@ class FakeQdrant:
     def delete_by_doc_id(self, collection_name, doc_id, company_id):
         self.points.pop((company_id, doc_id), None)
 
+    def delete_by_company(self, collection_name, company_id):
+        for key in [k for k in self.points if k[0] == company_id]:
+            del self.points[key]
+
+
+class FakeRedis:
+    """Registra quali aziende hanno avuto la cache cancellata."""
+
+    def __init__(self):
+        self.cleared: list[str] = []
+
+    def delete_company_cache(self, company_id):
+        self.cleared.append(company_id)
+        return 0
+
 
 class FakeState:
     """Sostituisce AppState: nei test non si chiamano OpenAI, Qdrant o Redis veri."""
 
     def __init__(self, upload_dir):
         self.qdrant = FakeQdrant()
+        self.redis = FakeRedis()
         self.upload_dir = upload_dir
 
     def rag_deps(self, **kwargs):
@@ -113,3 +129,55 @@ def make_user(client):
         return headers
 
     return _make
+
+
+# --------------------------------------------------------------------------- fixture condivise
+@pytest.fixture
+def ingest(monkeypatch):
+    """Sostituisce inject_document/inject_faq: niente OpenAI/Qdrant veri. Un file che contiene
+    BOOM fa fallire l'indicizzazione. Registra le chiamate."""
+    from pathlib import Path
+
+    from backend.app.core import document_service
+
+    state = {"calls": [], "fail": False}
+
+    def make(kind, path_arg):
+        def fake(**kw):
+            path = Path(kw[path_arg])
+            state["calls"].append((kind, kw["doc_name"], kw["doc_id"], kw["company_id"]))
+            if state["fail"] or b"BOOM" in path.read_bytes():
+                raise RuntimeError("embedding failed")
+            kw["qdrant"].points[(kw["company_id"], kw["doc_id"])] = 3
+            return 3
+
+        return fake
+
+    monkeypatch.setattr(document_service, "inject_document", make("document", "document_path"))
+    monkeypatch.setattr(document_service, "inject_faq", make("faq", "faq_path"))
+    return state
+
+
+@pytest.fixture
+def rag(monkeypatch):
+    """Sostituisce answer_question: registra le chiamate e risponde con un risultato finto."""
+    from backend.app.api.routes import chat as chat_module
+    from backend.app.core.generation import GenerationResult
+
+    source = {"index": 1, "doc_name": "ZX-200 User Manual", "source_type": "document", "doc_type": "manual",
+              "category": None, "page": 1, "chunk_index": 0, "score": 0.0651}
+    calls = []
+    behavior = {"error": None}
+
+    def fake(query, history, deps):
+        calls.append({"query": query, "history": list(history), "deps": deps})
+        if behavior["error"]:
+            raise behavior["error"]
+        return GenerationResult(
+            answer=f"Answer to: {query} [1]", sources=[source], context="ctx",
+            retrieved=[source, {**source, "index": 2}],
+        )
+
+    monkeypatch.setattr(chat_module, "answer_question", fake)
+    fake.calls, fake.behavior = calls, behavior
+    return fake

@@ -1,10 +1,18 @@
 import uuid
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.database.postgresql.models import Company, CompanyMember, CompanyRole
+from backend.database.postgresql.models import (
+    Company,
+    CompanyMember,
+    CompanyRole,
+    Conversation,
+    Document,
+    DocumentStatus,
+    Message,
+)
 from backend.database.postgresql.repositories.base import BaseRepository
 
 
@@ -82,3 +90,61 @@ class CompanyRepository(BaseRepository):
     async def delete(self, company: Company) -> None:
         await self._session.delete(company)
         await self._session.flush()
+
+    # Tutte le aziende (anche non approvate), in ordine alfabetico: per la pagina admin.
+    async def list_all(self) -> list[Company]:
+        result = await self._session.execute(select(Company).order_by(Company.name))
+        return list(result.scalars().all())
+
+    # Numeri per azienda, per la pagina admin. Una query per tabella, poi unione per company_id:
+    # le aziende senza dati restano a zero (si usa .get con valori di default).
+    async def stats(self) -> dict[uuid.UUID, dict]:
+        stats: dict[uuid.UUID, dict] = {}
+
+        def row(company_id: uuid.UUID) -> dict:
+            return stats.setdefault(company_id, {})
+
+        docs = await self._session.execute(
+            select(
+                Document.company_id,
+                func.count(),
+                func.count().filter(Document.status == DocumentStatus.READY),
+                func.count().filter(Document.status == DocumentStatus.FAILED),
+                func.coalesce(
+                    func.sum(Document.chunk_count).filter(Document.status == DocumentStatus.READY), 0
+                ),
+            ).group_by(Document.company_id)
+        )
+        for cid, total, ready, failed, chunks in docs.all():
+            row(cid).update(documents=total, documents_ready=ready, documents_failed=failed, chunks=int(chunks))
+
+        members = await self._session.execute(
+            select(CompanyMember.company_id, func.count()).group_by(CompanyMember.company_id)
+        )
+        for cid, n in members.all():
+            row(cid)["staff"] = n
+
+        convs = await self._session.execute(
+            select(
+                Conversation.company_id,
+                func.count(),
+                func.count(func.distinct(Conversation.user_id)),
+            ).group_by(Conversation.company_id)
+        )
+        for cid, n, users in convs.all():
+            row(cid).update(conversations=n, users=users)
+
+        msgs = await self._session.execute(
+            select(
+                Conversation.company_id,
+                func.count(Message.id),
+                func.coalesce(func.sum(case((Message.feedback == 1, 1), else_=0)), 0),
+                func.coalesce(func.sum(case((Message.feedback == -1, 1), else_=0)), 0),
+                func.max(Message.created_at),
+            )
+            .join(Conversation, Conversation.id == Message.conversation_id)
+            .group_by(Conversation.company_id)
+        )
+        for cid, n, up, down, last in msgs.all():
+            row(cid).update(messages=n, thumbs_up=int(up), thumbs_down=int(down), last_activity=last)
+        return stats

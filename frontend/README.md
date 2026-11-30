@@ -21,11 +21,12 @@ Open `http://localhost:3000`. The API allows this origin through `CORS_ORIGINS` 
 | Page | Who | What |
 | --- | --- | --- |
 | `/login`, `/register` | everyone | Sign in; create a personal account or register a company |
-| `/chat` | signed-in users | Pick a company from the dropdown, ask questions, sources and thumbs up/down, conversation history |
+| `/chat` | signed-in users | Pick a company from a searchable dropdown, ask questions, sources and thumbs up/down, conversation history |
 | `/company` | company staff (or anyone, to register one) | Upload documents or FAQ CSVs, see their status, reindex, delete |
-| `/admin` | superadmins | Approve or reject companies waiting for approval |
+| `/admin` | superadmins | Usage numbers per company (documents, chunks, staff, users, conversations, feedback), search, approve/reject registrations, delete a company with all its data |
 
-A company registered from the UI is **waiting for approval** until a superadmin approves it in `/admin`:
+A company registered from the UI only needs a name and a language: its ID is generated from the name.
+It is **waiting for approval** until a superadmin approves it in `/admin`:
 until then it is not listed in the chat and cannot upload documents.
 
 ## Notes

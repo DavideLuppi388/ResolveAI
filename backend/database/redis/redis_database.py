@@ -43,6 +43,23 @@ class Redis:
 
         return json.loads(value) if value is not None else None
 
+    def delete_company_cache(self, company_id: str) -> int:
+        """Cancella tutte le chiavi della cache di un'azienda. Ritorna quante. Mai solleva:
+        la cache non deve rompere nulla (Redis giu' = niente da cancellare)."""
+        deleted = 0
+        try:
+            batch: list[bytes] = []
+            for key in self.client.scan_iter(match=f"emb:{company_id}:*", count=500):
+                batch.append(key)
+                if len(batch) >= 500:
+                    deleted += self.client.delete(*batch)
+                    batch = []
+            if batch:
+                deleted += self.client.delete(*batch)
+        except redis.RedisError:
+            logger.warning("Redis unavailable: cache of company %s not cleared.", company_id)
+        return deleted
+
     @staticmethod
     def _normalize(query: str) -> str:
         # "Come resetto la password? " e "come  resetto la password?" -> stessa chiave

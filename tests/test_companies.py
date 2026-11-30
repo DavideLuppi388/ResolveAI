@@ -151,13 +151,11 @@ async def test_duplicate_slug_across_pending_and_active(client, make_user):
     assert (await client.post("/companies", json={"slug": "taken", "name": "Again"}, headers=owner)).status_code == 409
 
 
-async def test_reject_deletes_only_pending_companies(client, make_user):
+async def test_reject_deletes_a_pending_company(client, make_user):
     root = await make_superadmin(client)
-    active = await create_company(client, root)
     owner = await make_user("owner@example.com")
-    pending = (await client.post("/companies", json={"slug": "acme", "name": "Acme"}, headers=owner)).json()
+    pending = (await client.post("/companies", json={"name": "Acme"}, headers=owner)).json()
 
-    assert (await client.delete(f"/admin/companies/{active['id']}", headers=root)).status_code == 409   # attiva: no
     assert (await client.delete(f"/admin/companies/{pending['id']}", headers=root)).status_code == 204
     assert (await client.get("/companies/mine", headers=owner)).json() == []
     assert (await client.delete(f"/admin/companies/{pending['id']}", headers=root)).status_code == 404
@@ -169,6 +167,7 @@ async def test_admin_endpoints_are_superadmin_only(client, make_user):
     pending = (await client.post("/companies", json={"slug": "acme", "name": "Acme"}, headers=owner)).json()
     for method, url in (
         ("GET", "/admin/companies/pending"),
+        ("GET", "/admin/companies"),
         ("POST", f"/admin/companies/{pending['id']}/approve"),
         ("DELETE", f"/admin/companies/{pending['id']}"),
     ):
