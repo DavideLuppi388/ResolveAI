@@ -39,5 +39,5 @@ class CompanyMember(Base):
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
 
-    user: Mapped["User"] = relationship(back_populates="memberships")
-    company: Mapped["Company"] = relationship(back_populates="members")
+    user: Mapped[User] = relationship(back_populates="memberships")
+    company: Mapped[Company] = relationship(back_populates="members")

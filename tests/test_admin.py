@@ -43,7 +43,7 @@ async def test_explicit_slug_is_still_accepted_and_checked(client, make_user):
 async def test_stats_per_company(client, make_user, ingest, rag):
     root = await make_superadmin(client)
     nova = await create_company(client, root, slug="nova", name="Nova")
-    empty = await create_company(client, root, slug="empty", name="Empty")
+    await create_company(client, root, slug="empty", name="Empty")
     editor = await add_staff(client, root, nova["id"])
 
     await upload(client, editor, nova["id"], name="Manual", content=b"fine")
@@ -102,8 +102,8 @@ async def test_delete_company_removes_everything(client, make_user, ingest, rag,
     assert r.status_code == 204
 
     # Qdrant: via i chunk di "doomed", restano quelli di "safe"
-    assert (doomed["id"], doomed_doc["id"]) not in state.qdrant.points
-    assert (safe["id"], safe_doc["id"]) in state.qdrant.points
+    assert state.qdrant.total(doomed["id"], doomed_doc["id"]) == 0
+    assert state.qdrant.total(safe["id"], safe_doc["id"]) == 3
     # cache Redis pulita e file originali rimossi
     assert state.redis.cleared == [doomed["id"]] and not stored.exists()
     assert (tmp_path / safe["id"]).exists()

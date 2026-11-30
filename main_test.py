@@ -9,17 +9,17 @@ from pathlib import Path
 
 from fastembed import SparseTextEmbedding
 from fastembed.rerank.cross_encoder import TextCrossEncoder
-from guardrails import GuardrailsOpenAI, GuardrailTripwireTriggered
 from openai import OpenAI
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from backend.app.core.config import settings
 from backend.app.core.document_service import IngestionDeps, ingest_document, ingest_faq
+from backend.app.core.generation import RagDeps, answer_question
+from backend.app.core.input_guard import GuardrailBlocked, InputGuard
 from backend.database.postgresql.unit_of_work import PostgreSQLUnitOfWork
 from backend.database.qdrant.qdrant_database import Qdrant
 from backend.database.redis.redis_database import Redis
-from backend.app.core.generation import RagDeps, answer_question
 
 # ----------------------------- PARAMETRI ------------------------------------
 MODE = "chat"               # "chat" = domande da terminale | "eval" = valutazione sul CSV
@@ -32,13 +32,13 @@ EMB_DIM = 1536
 LLM_MODEL = "gpt-4.1-mini"
 LANGUAGE = "en"             # lingua dei documenti ("en" / "it")
 BM25_LANGUAGE = "english"   # "english" / "italian" (stessa lingua dell'ingestion)
-TOP_K = 3
+TOP_K = 5
 USE_RERANKER = False         # True = un cross-encoder riordina i candidati e scarta quelli poco pertinenti
 RERANKER_MODEL = "Xenova/ms-marco-MiniLM-L-6-v2"  # solo inglese (per altre lingue: vedi note)
 MIN_RERANK_SCORE = 0  # chunk sotto soglia scartati. Punteggi grezzi: circa da -11 a +10. Da tarare
 SHOW_CONTEXT = True         # (chat) True = scrive anche il contesto recuperato
 
-USE_GUARDRAILS = True       # True = input/output controllati da guardrails (streaming disattivato)
+USE_GUARDRAILS = True       # True = la domanda viene controllata dai guardrails (mai i documenti)
 GUARDRAILS_CONFIG =  r"backend\guardrails_config.json"
 
 OUTPUT_FILE = "test.txt"    # tutto l'output viene scritto qui (le run si aggiungono in coda)
@@ -120,6 +120,10 @@ def _pct(n, d):
     return f"{n}/{d} ({100 * n / d:.0f}%)" if d else "n/a"
 
 
+def _flag(value):
+    return "-" if value is None else ("ok" if value else "NO")
+
+
 def run_evaluation(deps, say):
     with open(EVAL_FILE, newline="", encoding="utf-8-sig") as f:
         rows = list(csv.DictReader(f))
@@ -137,7 +141,7 @@ def run_evaluation(deps, say):
         try:
             res = answer_question(row["question"], history, deps)
             answer, retrieved, sources = res.answer, res.retrieved, res.sources
-        except GuardrailTripwireTriggered:
+        except GuardrailBlocked:
             blocked = True
         except Exception as e:  # una domanda che fallisce non ferma la valutazione
             error = f"{type(e).__name__}: {e}"[:200]
@@ -168,9 +172,8 @@ def run_evaluation(deps, say):
                 (f"{s['doc_name']} p.{s['page']}" if s.get("page") else s["doc_name"]) + f" ({s['score']})"
                 for s in retrieved),
         ))
-        flag = lambda v: "-" if v is None else ("ok" if v else "NO")
-        say(f"{row['id']} {qtype:<13} {'PASS' if passed else 'FAIL'} | retrieval {flag(retrieval):<2} "
-            f"| facts {flag(facts):<2} | cited {flag(cited):<2} | {latency:.1f}s"
+        say(f"{row['id']} {qtype:<13} {'PASS' if passed else 'FAIL'} | retrieval {_flag(retrieval):<2} "
+            f"| facts {_flag(facts):<2} | cited {_flag(cited):<2} | {latency:.1f}s"
             + (" | BLOCKED" if blocked else "") + (f" | ERROR {error}" if error else ""))
 
     # --- file con una riga per domanda
@@ -242,11 +245,15 @@ async def _ingest_all(ingestion_deps):
             await ingest_faq(
                 uow, ingestion_deps, company_id=nova.id, path=FAQ_PATH, doc_name=FAQ_NAME, date=DATE,
             ),
-            await ingest_document(
-                uow, ingestion_deps, company_id=cdl.id, path=DOCUMENT_PATH1, doc_name=DOCUMENT_NAME1,
-                doc_type=DOCUMENT_TYPE1, date=DATE1,
-            ),
         ]
+        # Il documento della seconda azienda e' privato e non sta in git: si carica solo se c'e'.
+        if Path(DOCUMENT_PATH1).is_file():
+            results.append(
+                await ingest_document(
+                    uow, ingestion_deps, company_id=cdl.id, path=DOCUMENT_PATH1, doc_name=DOCUMENT_NAME1,
+                    doc_type=DOCUMENT_TYPE1, date=DATE1,
+                )
+            )
         return [(d.name, d.status.value, d.chunk_count) for d in results]
 
 
@@ -256,20 +263,23 @@ async def _company_id(slug):
         return str(company.id) if company else None
 
 
+async def _document_names(slug):
+    async with db_uow() as uow:
+        company = await uow.companies.get_by_slug(slug)
+        return [d.name for d in await uow.documents.list_by_company(company.id)] if company else []
+
+
+def guard_context(slug):
+    """Nome e documenti dell'azienda: servono ai guardrails per capire cosa e' in tema."""
+    return dict(company_name=slug.replace("-", " "), company_documents=asyncio.run(_document_names(slug)))
+
+
 def company_id_for(slug):
     """UUID (stringa) dell'azienda in Postgres, o None se lo slug non esiste."""
     return asyncio.run(_company_id(slug))
 
 
 # ---------------------------------- CHAT -------------------------------------
-def _guardrail_name(e):
-    """Nome del guardrail scattato (e il suo punteggio, se disponibile)."""
-    info = getattr(getattr(e, "guardrail_result", None), "info", {}) or {}
-    name = info.get("guardrail_name", "unknown check")
-    details = {k: v for k, v in info.items() if k != "guardrail_name"}
-    return f"{name} {details}" if details else name
-
-
 def run_chat(deps, say, default_slug):
     history = []
     current_company = default_slug
@@ -296,7 +306,7 @@ def run_chat(deps, say, default_slug):
         if query.lower() in {"quit", "exit"}:
             break
 
-        company_deps = replace(deps, company_id=company_ids[current_company])
+        company_deps = replace(deps, company_id=company_ids[current_company], **guard_context(current_company))
         say(f"\n[company: {current_company} = {company_ids[current_company]}]")
         say(f"You: {query}")  # ...e viene registrata nel file
         say("Bot: ", end="")
@@ -307,8 +317,8 @@ def run_chat(deps, say, default_slug):
             else:
                 result = answer_question(query, history, company_deps, on_token=lambda t: say(t, end=""))
                 say()
-        except GuardrailTripwireTriggered as e:
-            say(f"[Blocked by guardrails] {_guardrail_name(e)}")  # il messaggio bloccato NON entra nella cronologia
+        except GuardrailBlocked as e:
+            say(f"[Blocked by guardrails] {e.guardrail_name}")  # il messaggio bloccato NON entra nella cronologia
             continue
 
         if result.sources:
@@ -364,14 +374,8 @@ def main():
                 say(f"  {name}: {status} ({chunks} chunks)")
             say("Ingestion finished.")
 
-        # 2. Client e dipendenze
-        # Con i guardrails, il client che genera la risposta e' quello "protetto":
-        # nessuna chiamata in piu' e nessun controllo separato.
-        llm_client = (
-            GuardrailsOpenAI(config=Path(GUARDRAILS_CONFIG), api_key=settings.openai_api_key)
-            if USE_GUARDRAILS
-            else openai_client
-        )
+        # 2. Client e dipendenze. I guardrails controllano la domanda prima del RAG (vedi input_guard).
+        input_guard = InputGuard(GUARDRAILS_CONFIG, openai_client) if USE_GUARDRAILS else None
         # Reranker locale (fastembed): nessuna chiave API, nessun costo per chiamata
         reranker = None
         if USE_RERANKER:
@@ -384,7 +388,8 @@ def main():
             redis=redis,
             qdrant=qdrant,
             openai_client=openai_client,
-            llm_client=llm_client,
+            llm_client=openai_client,
+            input_guard=input_guard,
             collection_name=COLLECTION,
             company_id=company_id_for(COMPANY_SLUG) or "",   # azienda di default (eval); la chat la sceglie ogni volta
             emb_model=EMB_MODEL,
@@ -401,7 +406,8 @@ def main():
             if eval_company_id is None:
                 raise SystemExit(f"Unknown company '{EVAL_COMPANY_SLUG}': run with INGEST = True first.")
             say(f"[company: {EVAL_COMPANY_SLUG} = {eval_company_id}]")
-            run_evaluation(replace(deps, company_id=eval_company_id), say)
+            eval_deps = replace(deps, company_id=eval_company_id, **guard_context(EVAL_COMPANY_SLUG))
+            run_evaluation(eval_deps, say)
         else:
             run_chat(deps, say, COMPANY_SLUG)
 

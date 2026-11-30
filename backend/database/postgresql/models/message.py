@@ -51,4 +51,4 @@ class Message(Base):
         DateTime(timezone=True), server_default=func.clock_timestamp(), nullable=False
     )
 
-    conversation: Mapped["Conversation"] = relationship(back_populates="messages")
+    conversation: Mapped[Conversation] = relationship(back_populates="messages")

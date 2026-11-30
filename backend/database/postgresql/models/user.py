@@ -37,7 +37,7 @@ class User(Base):
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
 
-    memberships: Mapped[list["CompanyMember"]] = relationship(
+    memberships: Mapped[list[CompanyMember]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
     )
-    conversations: Mapped[list["Conversation"]] = relationship(back_populates="user")
+    conversations: Mapped[list[Conversation]] = relationship(back_populates="user")

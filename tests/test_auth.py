@@ -1,5 +1,6 @@
+import asyncio
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import jwt
 
@@ -54,7 +55,7 @@ async def test_protected_endpoint_needs_valid_token(client):
 
 async def test_token_signed_with_other_secret_or_expired_is_rejected(client):
     uid = str(uuid.uuid4())
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     forged = jwt.encode({"sub": uid, "exp": now + timedelta(hours=1)}, "x" * 40, algorithm="HS256")
     expired = jwt.encode(
         {"sub": uid, "exp": now - timedelta(minutes=1)}, settings.jwt_secret, algorithm=settings.jwt_algorithm
@@ -74,3 +75,75 @@ async def test_token_of_deleted_user_is_rejected(client):
         await s.execute(text("DELETE FROM users"))
         await s.commit()
     assert (await client.get("/auth/me", headers=headers)).status_code == 401
+
+
+async def test_blank_name_and_blank_password_are_refused(client):
+    blank_name = await client.post("/auth/register", json={"email": "a@example.com", "password": "password123", "name": "   "})
+    blank_pw = await client.post("/auth/register", json={"email": "a@example.com", "password": "        ", "name": "A"})
+    assert blank_name.status_code == 422 and blank_pw.status_code == 422
+
+
+async def test_name_is_trimmed_but_password_is_not(client):
+    body = {"email": "a@example.com", "password": " pass word 1 ", "name": "  Anna  "}
+    assert (await client.post("/auth/register", json=body)).json()["name"] == "Anna"
+    ok = await client.post("/auth/login", data={"username": "a@example.com", "password": " pass word 1 "})
+    trimmed = await client.post("/auth/login", data={"username": "a@example.com", "password": "pass word 1"})
+    assert ok.status_code == 200 and trimmed.status_code == 401
+
+
+async def test_parallel_registrations_with_the_same_email(client):
+    body = {"email": "race@example.com", "password": "password123", "name": "Race"}
+    codes = [r.status_code for r in await asyncio.gather(*[client.post("/auth/register", json=body) for _ in range(6)])]
+    assert sorted(codes) == [201, 409, 409, 409, 409, 409], codes
+
+
+# --------------------------------------------------------------------------- limiti anti-abuso
+async def test_login_is_throttled_after_too_many_failures(client, monkeypatch):
+    await register_and_login(client, "victim@example.com")
+    monkeypatch.setattr(settings, "login_max_failures", 3)
+
+    async def attempt(password, email="victim@example.com"):
+        return (await client.post("/auth/login", data={"username": email, "password": password})).status_code
+
+    assert [await attempt("wrong-pass-1") for _ in range(3)] == [401, 401, 401]
+    assert await attempt("wrong-pass-1") == 429
+    assert await attempt("password123") == 429                      # anche con la password giusta
+    assert await attempt("password123", "VICTIM@example.com") == 429
+    assert await attempt("whatever-123", "other@example.com") == 401  # le altre email non sono bloccate
+
+
+async def test_successful_login_resets_the_failure_count(client, monkeypatch):
+    await register_and_login(client, "user@example.com")
+    monkeypatch.setattr(settings, "login_max_failures", 3)
+    for _ in range(2):
+        for _ in range(2):
+            r = await client.post("/auth/login", data={"username": "user@example.com", "password": "wrong-pass-1"})
+            assert r.status_code == 401
+        r = await client.post("/auth/login", data={"username": "user@example.com", "password": "password123"})
+        assert r.status_code == 200
+
+
+async def test_many_emails_from_one_address_are_throttled(client, monkeypatch):
+    monkeypatch.setattr(settings, "login_max_failures", 1)   # tetto per indirizzo: 5
+    codes = []
+    for n in range(7):
+        r = await client.post("/auth/login", data={"username": f"u{n}@example.com", "password": "wrong-pass-1"})
+        codes.append(r.status_code)
+    assert codes == [401] * 5 + [429] * 2
+
+
+async def test_registrations_are_throttled_per_address(client, monkeypatch):
+    monkeypatch.setattr(settings, "register_per_hour", 2)
+    codes = []
+    for n in range(3):
+        body = {"email": f"r{n}@example.com", "password": "password123", "name": "R"}
+        codes.append((await client.post("/auth/register", json=body)).status_code)
+    assert codes == [201, 201, 429]
+
+
+async def test_limits_do_not_apply_when_redis_is_down(client, state, monkeypatch):
+    state.redis.down = True
+    monkeypatch.setattr(settings, "register_per_hour", 1)
+    monkeypatch.setattr(settings, "login_max_failures", 1)
+    for n in range(3):
+        await register_and_login(client, f"r{n}@example.com")

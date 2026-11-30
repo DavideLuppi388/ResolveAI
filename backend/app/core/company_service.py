@@ -36,6 +36,9 @@ async def delete_company(
     mai dati raggiungibili.
     """
     company_id = str(company.id)
+    # Lock esclusivo: aspetta le scritture in corso sui suoi documenti. Le indicizzazioni che
+    # finiscono dopo trovano il documento cancellato e tolgono i propri chunk.
+    await uow.lock_company(company.id)
     await asyncio.to_thread(deps.qdrant.delete_by_company, deps.collection_name, company_id)
 
     await uow.companies.delete(company)

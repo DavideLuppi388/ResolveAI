@@ -15,6 +15,7 @@ from fastapi import (
     UploadFile,
     status,
 )
+from sqlalchemy.exc import IntegrityError
 
 from backend.app.api.deps import (
     get_current_user,
@@ -25,7 +26,9 @@ from backend.app.api.deps import (
 from backend.app.core.config import settings
 from backend.app.core.document_service import (
     DocumentBusyError,
+    VectorStoreUnavailable,
     delete_document,
+    original_path,
     register_document,
     run_indexing,
 )
@@ -101,6 +104,10 @@ async def upload_document(
     l'indicizzazione continua in background, la UI legge lo stato da GET .../documents/{id}.
     Ricaricare lo stesso `name` crea una nuova versione."""
     _require_approved(company)
+    name = name.strip()
+    if not name:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "The document name cannot be blank.")
+    doc_type = doc_type.strip() or "document"
     kind = DocumentSourceType(source_type)
     extension = Path(file.filename or "").suffix.lower()
     if extension not in ALLOWED_EXTENSIONS[kind]:
@@ -114,23 +121,25 @@ async def upload_document(
     temp = deps.upload_dir / "_incoming" / f"{uuid.uuid4().hex}{extension}"
     await _save_upload(file, temp, settings.max_upload_mb * 1024 * 1024)
     try:
-        document, needs_indexing = await register_document(
+        document, pending = await register_document(
             uow, deps, kind,
-            company_id=company.id, path=str(temp), doc_name=name.strip(),
+            company_id=company.id, path=str(temp), doc_name=name,
             doc_type="faq" if kind == DocumentSourceType.FAQ else doc_type,
             date=date, language=language, uploaded_by=user.id,
             # Solo il nome, senza cartelle (anche con separatori Windows): e' un'etichetta, mai un percorso.
             original_filename=PureWindowsPath(file.filename or "").name[:255] or None,
         )
-    except DocumentBusyError as e:
-        raise HTTPException(status.HTTP_409_CONFLICT, str(e)) from e
-    except ValueError as e:   # data non valida
+    except (DocumentBusyError, IntegrityError) as e:
+        raise HTTPException(status.HTTP_409_CONFLICT, "This document is already being processed.") from e
+    except VectorStoreUnavailable as e:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(e)) from e
+    except ValueError as e:   # data non valida (o azienda cancellata nel frattempo)
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(e)) from e
     finally:
-        temp.unlink(missing_ok=True)   # l'originale e' stato copiato in <upload_dir>/<company>/<document>.<ext>
+        temp.unlink(missing_ok=True)   # l'originale e' stato copiato nella cartella del documento
 
-    if needs_indexing:
-        background.add_task(run_indexing, deps, company.id, document.id)
+    if pending is not None:
+        background.add_task(run_indexing, deps, company.id, document.id, pending)
     return document
 
 
@@ -163,21 +172,22 @@ async def reindex_document(
     """Rifa l'indicizzazione dall'originale gia' salvato (es. dopo un errore o una collection svuotata)."""
     _require_approved(company)
     document = await _get_document(uow, company, document_id)
-    if not document.file_path or not Path(document.file_path).is_file():
-        raise HTTPException(status.HTTP_409_CONFLICT, "The original file is no longer available: upload it again.")
     deps = state.ingestion_deps()
+    stored = original_path(deps.upload_dir, document.file_path) if document.file_path else None
+    if stored is None or not stored.is_file():
+        raise HTTPException(status.HTTP_409_CONFLICT, "The original file is no longer available: upload it again.")
     try:
-        document, needs_indexing = await register_document(
+        document, pending = await register_document(
             uow, deps, document.source_type,
-            company_id=company.id, path=document.file_path, doc_name=document.name,
+            company_id=company.id, path=str(stored), doc_name=document.name,
             doc_type=document.doc_type, date=document.doc_date.isoformat(),
             language=document.language, uploaded_by=user.id, force=True,
-            original_filename=document.original_filename,   # path e' la copia salvata (<id>.<ext>)
+            original_filename=document.original_filename,   # path e' la copia salvata, non il nome vero
         )
     except DocumentBusyError as e:
         raise HTTPException(status.HTTP_409_CONFLICT, str(e)) from e
-    if needs_indexing:
-        background.add_task(run_indexing, deps, company.id, document.id)
+    if pending is not None:
+        background.add_task(run_indexing, deps, company.id, document.id, pending)
     return document
 
 

@@ -4,6 +4,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
+from backend.app.models.common import Name
 from backend.database.postgresql.models import CompanyRole
 
 # Lingue supportate (devono esistere in AppState: BM25_LANGUAGES)
@@ -13,7 +14,7 @@ Language = Literal["en", "it"]
 class CompanyCreate(BaseModel):
     # Facoltativo: se manca l'API lo genera dal nome (e lo rende unico: "acme", "acme-2", ...).
     slug: str | None = Field(default=None, min_length=2, max_length=64, pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
-    name: str = Field(min_length=1, max_length=255)
+    name: Name
     language: Language = "en"
 
 

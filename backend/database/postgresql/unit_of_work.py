@@ -1,3 +1,6 @@
+import uuid
+
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.database.postgresql.repositories import (
@@ -45,6 +48,16 @@ class PostgreSQLUnitOfWork:
         self.documents = DocumentRepository(session)
         self.conversations = ConversationRepository(session)
         self.messages = MessageRepository(session)
+
+    # Lock "advisory" di Postgres: mette in fila le operazioni che toccano la stessa cosa.
+    # Si libera da solo al commit o al rollback della transazione.
+    async def lock(self, key: str, *, shared: bool = False) -> None:
+        function = "pg_advisory_xact_lock_shared" if shared else "pg_advisory_xact_lock"
+        await self.session.execute(text(f"SELECT {function}(hashtextextended(:key, 0))"), {"key": key})
+
+    # Lock di un'azienda: condiviso per lavorare sui suoi documenti, esclusivo per cancellarla.
+    async def lock_company(self, company_id: uuid.UUID, *, shared: bool = False) -> None:
+        await self.lock(f"company:{company_id}", shared=shared)
 
     #Commit delle transazioni.
     async def commit(self) -> None:

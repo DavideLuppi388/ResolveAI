@@ -11,6 +11,8 @@ from openai import OpenAI
 from backend.app.core.config import settings
 from backend.app.core.document_service import IngestionDeps
 from backend.app.core.generation import RagDeps
+from backend.app.core.input_guard import InputGuard
+from backend.app.core.rate_limit import RateLimiter
 from backend.database.qdrant.qdrant_database import Qdrant
 from backend.database.redis.redis_database import Redis
 
@@ -25,9 +27,13 @@ class AppState:
     qdrant: Qdrant
     redis: Redis
     openai_client: OpenAI
-    llm_client: object                       # client guardrails oppure OpenAI normale
+    input_guard: InputGuard | None = None    # guardrails sulla domanda (None = disattivati)
     _bm25: dict[str, SparseTextEmbedding] = field(default_factory=dict)
     _bm25_lock: threading.Lock = field(default_factory=threading.Lock)
+
+    @property
+    def rate_limiter(self) -> RateLimiter:
+        return RateLimiter(self.redis)
 
     def bm25(self, language: str) -> SparseTextEmbedding:
         """Modello BM25 per la lingua dell'azienda, caricato al primo uso."""
@@ -53,12 +59,22 @@ class AppState:
             upload_dir=Path(settings.upload_dir),
         )
 
-    def rag_deps(self, *, company_id: str, language: str) -> RagDeps:
+    def rag_deps(
+        self,
+        *,
+        company_id: str,
+        language: str,
+        company_name: str = "",
+        company_documents: list[str] | None = None,
+    ) -> RagDeps:
         return RagDeps(
             redis=self.redis,
             qdrant=self.qdrant,
             openai_client=self.openai_client,
-            llm_client=self.llm_client,
+            llm_client=self.openai_client,
+            input_guard=self.input_guard,
+            company_name=company_name,
+            company_documents=company_documents or [],
             collection_name=settings.collection_name,
             company_id=company_id,
             emb_model=settings.emb_model,
@@ -70,16 +86,9 @@ class AppState:
 
 def build_state() -> AppState:
     openai_client = OpenAI(api_key=settings.openai_api_key)
-    llm_client: object = openai_client
-    if settings.use_guardrails:
-        from guardrails import GuardrailsOpenAI  # import pesante: solo se serve
-
-        llm_client = GuardrailsOpenAI(
-            config=Path(settings.guardrails_config), api_key=settings.openai_api_key
-        )
     return AppState(
         qdrant=Qdrant(url=settings.qdrant_url),
         redis=Redis(url=settings.redis_url),
         openai_client=openai_client,
-        llm_client=llm_client,
+        input_guard=InputGuard(settings.guardrails_config, openai_client) if settings.use_guardrails else None,
     )

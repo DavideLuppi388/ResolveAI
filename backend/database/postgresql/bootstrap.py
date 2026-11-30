@@ -5,7 +5,6 @@ import asyncio
 from backend.database.postgresql.models import Base
 from backend.database.postgresql.session import engine
 
-
 """
 Modulo di Bootstrap del Database (Helper di Sviluppo)
 -----------------------------------------------------

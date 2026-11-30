@@ -39,12 +39,12 @@ class Company(Base):
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
 
-    documents: Mapped[list["Document"]] = relationship(
+    documents: Mapped[list[Document]] = relationship(
         back_populates="company", cascade="all, delete-orphan"
     )
-    members: Mapped[list["CompanyMember"]] = relationship(
+    members: Mapped[list[CompanyMember]] = relationship(
         back_populates="company", cascade="all, delete-orphan"
     )
-    conversations: Mapped[list["Conversation"]] = relationship(
+    conversations: Mapped[list[Conversation]] = relationship(
         back_populates="company", cascade="all, delete-orphan"
     )

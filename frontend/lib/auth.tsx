@@ -11,12 +11,14 @@ import {
   type ReactNode,
 } from "react";
 
-import { api, setUnauthorizedHandler, tokenStore } from "./api";
+import { api, ApiError, setUnauthorizedHandler, tokenStore } from "./api";
 import type { Company, User } from "./types";
 
 interface AuthContextValue {
   user: User | null;
   loading: boolean; // true finche' non sappiamo se c'e' una sessione valida
+  offline: boolean; // c'e' una sessione salvata ma il server non risponde
+  retry: () => void; // riprova a ripristinare la sessione
   myCompanies: Company[]; // aziende gestite dall'utente (anche in attesa di approvazione)
   login: (email: string, password: string) => Promise<void>;
   logout: () => void;
@@ -30,6 +32,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
   const [myCompanies, setMyCompanies] = useState<Company[]>([]);
+  const [offline, setOffline] = useState(false);
+  const [attempt, setAttempt] = useState(0); // cambiandolo si ripete il ripristino della sessione
+
+  const retry = useCallback(() => setAttempt((n) => n + 1), []);
 
   const refreshCompanies = useCallback(async () => {
     try {
@@ -37,7 +43,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setMyCompanies(companies);
       return companies;
     } catch {
-      setMyCompanies([]);
+      // Errore temporaneo: si tiene l'elenco che c'era (altrimenti sembrerebbe di non avere aziende).
       return [];
     }
   }, []);
@@ -46,6 +52,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     tokenStore.clear();
     setUser(null);
     setMyCompanies([]);
+    setOffline(false);
     router.replace("/login");
   }, [router]);
 
@@ -67,9 +74,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const me = await api.me();
         if (cancelled) return;
         setUser(me);
+        setOffline(false);
         await refreshCompanies();
-      } catch {
-        tokenStore.clear();
+      } catch (e) {
+        if (cancelled) return;
+        // Si esce solo se il token non e' piu' valido: un server spento o in errore non disconnette.
+        if (e instanceof ApiError && e.status === 401) tokenStore.clear();
+        else setOffline(true);
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -78,21 +89,29 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [refreshCompanies]);
+  }, [refreshCompanies, attempt]);
+
+  // Server irraggiungibile: si riprova da soli ogni 5 secondi.
+  useEffect(() => {
+    if (!offline) return;
+    const timer = setInterval(retry, 5000);
+    return () => clearInterval(timer);
+  }, [offline, retry]);
 
   const login = useCallback(
     async (email: string, password: string) => {
       const { access_token } = await api.login(email, password);
       tokenStore.set(access_token);
       setUser(await api.me());
+      setOffline(false);
       await refreshCompanies();
     },
     [refreshCompanies],
   );
 
   const value = useMemo(
-    () => ({ user, loading, myCompanies, login, logout, refreshCompanies }),
-    [user, loading, myCompanies, login, logout, refreshCompanies],
+    () => ({ user, loading, offline, retry, myCompanies, login, logout, refreshCompanies }),
+    [user, loading, offline, retry, myCompanies, login, logout, refreshCompanies],
   );
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

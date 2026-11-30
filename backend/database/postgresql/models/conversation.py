@@ -45,10 +45,10 @@ class Conversation(Base):
     # Se la conversazione e' stata escalata, e' stata passata al team di supporto.
     escalated: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
-    company: Mapped["Company"] = relationship(back_populates="conversations")
-    user: Mapped["User | None"] = relationship(back_populates="conversations")
+    company: Mapped[Company] = relationship(back_populates="conversations")
+    user: Mapped[User | None] = relationship(back_populates="conversations")
     # Cancellando la conversazione si cancellano anche i suoi messaggi.
-    messages: Mapped[list["Message"]] = relationship(
+    messages: Mapped[list[Message]] = relationship(
         back_populates="conversation",
         cascade="all, delete-orphan",
         order_by="Message.created_at",

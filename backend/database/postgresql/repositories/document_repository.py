@@ -46,15 +46,21 @@ class DocumentRepository(BaseRepository):
         await self._session.refresh(document)
         return document
 
+    # populate_existing: si rilegge sempre dal database, anche se la sessione ha gia' l'oggetto
+    # (dopo aver preso un lock lo stato puo' essere cambiato).
     async def get(self, *, company_id: uuid.UUID, document_id: uuid.UUID) -> Document | None:
         result = await self._session.execute(
-            select(Document).where(Document.id == document_id, Document.company_id == company_id)
+            select(Document)
+            .where(Document.id == document_id, Document.company_id == company_id)
+            .execution_options(populate_existing=True)
         )
         return result.scalar_one_or_none()
 
     async def get_by_name(self, *, company_id: uuid.UUID, name: str) -> Document | None:
         result = await self._session.execute(
-            select(Document).where(Document.company_id == company_id, Document.name == name)
+            select(Document)
+            .where(Document.company_id == company_id, Document.name == name)
+            .execution_options(populate_existing=True)
         )
         return result.scalar_one_or_none()
 
@@ -98,6 +104,13 @@ class DocumentRepository(BaseRepository):
 
     async def mark_failed(self, document: Document, *, error: str) -> Document:
         document.status = DocumentStatus.FAILED
+        document.error = error[:2000]
+        await self._flush_and_refresh(document)
+        return document
+
+    # La nuova versione e' fallita ma la precedente funziona: resta `ready`, con l'avviso.
+    async def mark_update_failed(self, document: Document, *, error: str) -> Document:
+        document.status = DocumentStatus.READY
         document.error = error[:2000]
         await self._flush_and_refresh(document)
         return document

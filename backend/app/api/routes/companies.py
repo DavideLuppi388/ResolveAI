@@ -2,6 +2,7 @@ import logging
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
+from sqlalchemy.exc import IntegrityError
 
 from backend.app.api.deps import (
     get_company,
@@ -78,6 +79,9 @@ async def create_company(
     Il superadmin la crea gia' attiva; per un utente normale resta **in attesa** finche' un
     superadmin non la approva: fino ad allora non compare nella chat e non accetta documenti.
     """
+    # Una creazione alla volta: ID unico e limite delle aziende in attesa valgono anche con
+    # richieste contemporanee (il lock si libera al commit).
+    await uow.lock("company-create")
     if body.slug is not None:
         if await uow.companies.get_by_slug(body.slug) is not None:
             raise HTTPException(status.HTTP_409_CONFLICT, "Slug already in use.")
@@ -90,11 +94,15 @@ async def create_company(
                 status.HTTP_409_CONFLICT,
                 f"You already have {MAX_PENDING_PER_USER} companies waiting for approval.",
             )
-    company = await uow.companies.create(
-        slug=slug, name=body.name, language=body.language, is_active=user.is_superadmin
-    )
-    await uow.users.add_to_company(user_id=user.id, company_id=company.id, role=CompanyRole.ADMIN)
-    await uow.commit()
+    try:
+        company = await uow.companies.create(
+            slug=slug, name=body.name, language=body.language, is_active=user.is_superadmin
+        )
+        await uow.users.add_to_company(user_id=user.id, company_id=company.id, role=CompanyRole.ADMIN)
+        await uow.commit()
+    except IntegrityError as e:
+        await uow.rollback()
+        raise HTTPException(status.HTTP_409_CONFLICT, "Slug already in use.") from e
     return _out(company, CompanyRole.ADMIN)
 
 
@@ -124,8 +132,12 @@ async def add_member(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No user with this email.")
     if await uow.users.get_company_role(user_id=target.id, company_id=company.id) is not None:
         raise HTTPException(status.HTTP_409_CONFLICT, "User is already a member.")
-    await uow.users.add_to_company(user_id=target.id, company_id=company.id, role=body.role)
-    await uow.commit()
+    try:
+        await uow.users.add_to_company(user_id=target.id, company_id=company.id, role=body.role)
+        await uow.commit()
+    except IntegrityError as e:
+        await uow.rollback()
+        raise HTTPException(status.HTTP_409_CONFLICT, "User is already a member.") from e
     return MemberOut(user_id=target.id, email=target.email, name=target.name, role=body.role)
 
 

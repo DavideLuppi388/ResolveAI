@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from backend.app.api.deps import get_active_company, get_current_user, get_state, get_unit_of_work
 from backend.app.core.config import settings
 from backend.app.core.generation import answer_question
+from backend.app.core.input_guard import GuardrailBlocked
 from backend.app.core.state import AppState
 from backend.app.models.chat import (
     ChatRequest,
@@ -17,7 +18,7 @@ from backend.app.models.chat import (
     MessageOut,
     SourceOut,
 )
-from backend.database.postgresql.models import Company, MessageRole, User
+from backend.database.postgresql.models import Company, DocumentStatus, MessageRole, User
 from backend.database.postgresql.unit_of_work import PostgreSQLUnitOfWork
 
 logger = logging.getLogger(__name__)
@@ -25,17 +26,6 @@ logger = logging.getLogger(__name__)
 router = APIRouter(tags=["chat"])
 
 BLOCKED_ANSWER = "Sorry, I can't help with that request."
-
-
-def _guardrail_name(error: Exception) -> str | None:
-    """Nome del guardrail se `error` e' un tripwire, altrimenti None.
-
-    Si riconosce per nome di classe: importare `guardrails` costa ~8 secondi all'avvio.
-    """
-    if not any(c.__name__ == "GuardrailTripwireTriggered" for c in type(error).__mro__):
-        return None
-    info = getattr(getattr(error, "guardrail_result", None), "info", {}) or {}
-    return str(info.get("guardrail_name", "unknown"))[:64]
 
 
 # --------------------------------------------------------------------------- #
@@ -50,6 +40,9 @@ async def chat(
     state: AppState = Depends(get_state),
 ) -> ChatResponse:
     """Una domanda a UN'azienda. Il company_id del RAG e' quello del path, mai del body."""
+    # ogni domanda costa chiamate a OpenAI: limite per utente
+    await state.rate_limiter.hit(f"chat-minute:{user.id}", settings.chat_per_minute, 60)
+    await state.rate_limiter.hit(f"chat-day:{user.id}", settings.chat_per_day, 24 * 3600)
     if body.conversation_id is not None:
         conversation = await uow.conversations.get_by_id(body.conversation_id)
         # 404 (non 403) se non e' tua: non si rivela l'esistenza di conversazioni altrui.
@@ -61,24 +54,31 @@ async def chat(
         )
 
     history = await uow.messages.get_history(conversation.id)
-    deps = state.rag_deps(company_id=str(company.id), language=company.language)
+    documents = await uow.documents.list_by_company(company.id, status=DocumentStatus.READY)
+    deps = state.rag_deps(
+        company_id=str(company.id),
+        language=company.language,
+        company_name=company.name,
+        company_documents=[d.name for d in documents],
+    )
 
     started = time.perf_counter()
     blocked_by: str | None = None
+    # Cio' che si salva: la domanda con gli eventuali dati sensibili mascherati dal guardrail.
+    question = body.message
     try:
         # answer_question e' sincrono (OpenAI, Qdrant, Redis): in un thread, per non bloccare il server.
         result = await asyncio.to_thread(answer_question, body.message, history, deps)
+        question = result.question or body.message
+    except GuardrailBlocked as e:
+        blocked_by, question = e.guardrail_name, e.question
     except Exception as e:  # noqa: BLE001
-        blocked_by = _guardrail_name(e)
-        if blocked_by is None:
-            logger.exception("Chat failed for company %s", company.slug)
-            raise HTTPException(
-                status.HTTP_502_BAD_GATEWAY, "The assistant is temporarily unavailable."
-            ) from e
+        logger.exception("Chat failed for company %s", company.slug)
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "The assistant is temporarily unavailable.") from e
     latency_ms = int((time.perf_counter() - started) * 1000)
 
     await uow.messages.create(
-        conversation_id=conversation.id, role=MessageRole.USER, content=body.message, blocked_by=blocked_by
+        conversation_id=conversation.id, role=MessageRole.USER, content=question, blocked_by=blocked_by
     )
     if blocked_by is not None:
         # Domanda e rifiuto restano visibili nello storico, ma fuori dalla cronologia mandata al modello.
@@ -104,6 +104,8 @@ async def chat(
         sources = result.sources
         answer_text = result.answer
 
+    if body.conversation_id is None:
+        conversation.title = question[:60]
     await uow.conversations.touch(conversation)
     await uow.commit()
     return ChatResponse(

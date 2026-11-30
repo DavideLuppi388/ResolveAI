@@ -26,9 +26,23 @@ function ChatView() {
   const [activeId, setActiveId] = useState<string | null>(null); // null = nuova conversazione
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState("");
-  const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
+
+  // Ogni cambio di azienda o di conversazione apre una nuova "vista". Le risposte che arrivano
+  // dopo che l'utente si e' spostato non vanno mostrate nella vista nuova.
+  const [view, setView] = useState(0);
+  const viewRef = useRef(0);
+  const [pendingView, setPendingView] = useState<number | null>(null);
+  const sending = pendingView === view; // "Thinking..." solo dove la domanda e' stata fatta
+  const companyRef = useRef("");
+  const activeRef = useRef<string | null>(null);
+  activeRef.current = activeId;
+
+  const nextView = useCallback(() => {
+    viewRef.current += 1;
+    setView(viewRef.current);
+  }, []);
 
   // 1. Aziende tra cui scegliere (solo quelle approvate)
   useEffect(() => {
@@ -47,9 +61,10 @@ function ChatView() {
 
   const loadConversations = useCallback(async (id: string) => {
     try {
-      setConversations(await api.conversations(id));
+      const list = await api.conversations(id);
+      if (companyRef.current === id) setConversations(list);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not load the conversations.");
+      if (companyRef.current === id) setError(e instanceof Error ? e.message : "Could not load the conversations.");
     }
   }, []);
 
@@ -61,12 +76,14 @@ function ChatView() {
     } catch {
       /* non essenziale */
     }
+    companyRef.current = companyId;
+    nextView();
     setActiveId(null);
     setMessages([]);
     setError(null);
     setConversations([]);
     loadConversations(companyId);
-  }, [companyId, loadConversations]);
+  }, [companyId, loadConversations, nextView]);
 
   // 3. Scorre in fondo quando arrivano messaggi
   useEffect(() => {
@@ -74,16 +91,21 @@ function ChatView() {
   }, [messages, sending]);
 
   async function openConversation(conversation: Conversation) {
+    nextView();
+    const opened = viewRef.current;
     setError(null);
     setActiveId(conversation.id);
+    setMessages([]);
     try {
-      setMessages(await api.messages(conversation.id));
+      const list = await api.messages(conversation.id);
+      if (opened === viewRef.current) setMessages(list);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not load the conversation.");
+      if (opened === viewRef.current) setError(e instanceof Error ? e.message : "Could not load the conversation.");
     }
   }
 
   function newConversation() {
+    nextView();
     setActiveId(null);
     setMessages([]);
     setError(null);
@@ -93,8 +115,11 @@ function ChatView() {
     const text = input.trim();
     if (!text || !companyId || sending) return;
 
+    const askedIn = viewRef.current;
+    const company = companyId;
+    const conversation = activeId;
     setError(null);
-    setSending(true);
+    setPendingView(askedIn);
     setInput("");
     const now = new Date().toISOString();
     // Mostra subito la domanda; la risposta arriva dopo qualche secondo.
@@ -104,7 +129,14 @@ function ChatView() {
     ]);
 
     try {
-      const res = await api.chat(companyId, text, activeId);
+      const res = await api.chat(company, text, conversation);
+      loadConversations(company); // aggiorna lo storico (solo se l'azienda e' ancora quella)
+      if (askedIn !== viewRef.current) {
+        // L'utente si e' spostato: la risposta e' salvata nello storico. Se ha riaperto proprio
+        // quella conversazione, la si ricarica.
+        if (res.conversation_id === activeRef.current) setMessages(await api.messages(res.conversation_id));
+        return;
+      }
       setMessages((prev) => [
         ...prev,
         {
@@ -117,15 +149,15 @@ function ChatView() {
           created_at: new Date().toISOString(),
         },
       ]);
-      if (!activeId) setActiveId(res.conversation_id);
-      loadConversations(companyId);
+      if (!conversation) setActiveId(res.conversation_id);
     } catch (e) {
+      if (askedIn !== viewRef.current) return;
       // La domanda non e' stata salvata: la si toglie e si restituisce il testo al campo.
       setMessages((prev) => prev.filter((m) => !m.id.startsWith("tmp-")));
       setInput(text);
       setError(e instanceof Error ? e.message : "Something went wrong.");
     } finally {
-      setSending(false);
+      setPendingView((pending) => (pending === askedIn ? null : pending));
     }
   }
 

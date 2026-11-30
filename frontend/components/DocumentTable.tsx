@@ -47,8 +47,15 @@ export default function DocumentTable({
                 <td className="py-3 pr-4">
                   <p className="font-medium">{doc.name}</p>
                   <p className="text-xs text-slate-500">{doc.original_filename}</p>
-                  {doc.status === "failed" && doc.error && (
-                    <p className="mt-1 max-w-sm break-words text-xs text-red-700">{doc.error}</p>
+                  {/* "ready" con un errore = l'ultimo aggiornamento e' fallito, vale la versione precedente */}
+                  {doc.error && (doc.status === "failed" || doc.status === "ready") && (
+                    <p
+                      className={`mt-1 max-w-sm break-words text-xs ${
+                        doc.status === "failed" ? "text-red-700" : "text-amber-700"
+                      }`}
+                    >
+                      {doc.error}
+                    </p>
                   )}
                 </td>
                 <td className="py-3 pr-4">{doc.source_type === "faq" ? "FAQ" : doc.doc_type}</td>

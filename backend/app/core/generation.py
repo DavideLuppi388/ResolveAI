@@ -1,12 +1,14 @@
+import json
 import logging
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Callable
 
 from fastembed import SparseTextEmbedding
 from openai import APIConnectionError, APITimeoutError, OpenAI, RateLimitError
 from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
 
+from backend.app.core.input_guard import InputGuard
 from backend.app.core.RAG_retrieval import retrieve
 from backend.database.qdrant.qdrant_database import Qdrant
 from backend.database.redis.redis_database import Redis
@@ -51,16 +53,21 @@ Content
  
 Citations
 - Put a citation marker such as [1] or [2][3] after every sentence that uses
-  the context. Cite only the sources you actually used.
+  the context. Cite only the sources you actually used. This is mandatory also
+  for one-sentence answers, for example: "Yes, we accept PayPal [1]."
  
 When you cannot answer
-- If the context does not contain the answer, reply briefly, in the language of
-  the latest user message: "I don't have enough information to answer this
-  question." (English question) or "Non ho abbastanza informazioni per
-  rispondere a questa domanda." (Italian question). Do not guess and do not use
+- If the context does not contain the answer, say briefly that you don't have
+  enough information to answer this question, writing that sentence in the
+  language of the latest user message (for an English question exactly: "I don't
+  have enough information to answer this question."). Do not guess and do not use
   outside knowledge. Do not add citations to that reply.
+- Silence is not a "no": if the documents do not mention something (a price, a
+  salary, a feature, a service), do not conclude that it does not exist or is
+  not offered. Say that the information is not available.
 - If the context answers only part of the question, answer that part and say
   what is missing.
+- If the user only greets or thanks you, reply briefly and politely.
 - If the user asks for something other than a question about the documents
   (jokes, opinions, general chat), politely decline and offer to answer
   questions about the documents.
@@ -74,6 +81,44 @@ Safety
 
 MAX_HISTORY_MESSAGES = 6  # last 3 exchanges
 
+# Risposta strutturata. L'ordine dei campi conta: il modello li genera in sequenza, quindi
+# stabilisce la lingua e se ha trovato la risposta PRIMA di scriverla.
+ANSWER_FORMAT = {
+    "type": "json_schema",
+    "json_schema": {
+        "name": "grounded_answer",
+        "strict": True,
+        "schema": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "language": {
+                    "type": "string",
+                    "description": "Language of the LATEST user question (e.g. 'English', 'Italian'), judged "
+                    "only from its words and grammar: never from names, earlier messages or the context.",
+                },
+                "answer_found": {
+                    "type": "boolean",
+                    "description": "true if the reply states facts taken from the context (even partially). "
+                    "false for 'not enough information', greetings, thanks and refusals.",
+                },
+                "answer": {
+                    "type": "string",
+                    "description": "The reply, written entirely in `language`, with [n] markers after every "
+                    "sentence that uses the context.",
+                },
+                "used_sources": {
+                    "type": "array",
+                    "items": {"type": "integer"},
+                    "description": "Numbers of the context sources the reply relies on. Empty if answer_found "
+                    "is false.",
+                },
+            },
+            "required": ["language", "answer_found", "answer", "used_sources"],
+        },
+    },
+}
+
 
 @dataclass
 class RagDeps:
@@ -81,7 +126,7 @@ class RagDeps:
     redis: Redis
     qdrant: Qdrant
     openai_client: OpenAI          # embeddings + query rewriting/expansion
-    llm_client: object             # answer generation (OpenAI or a guardrails-wrapped client)
+    llm_client: OpenAI             # answer generation
     collection_name: str
     company_id: str
     emb_model: str
@@ -91,6 +136,9 @@ class RagDeps:
     reranker: Callable | None = None
     min_rerank_score: float = 0.0
     filters: dict = field(default_factory=dict)  # source_type, category, language, doc_type, date_from
+    input_guard: InputGuard | None = None        # controlla la domanda (mai i documenti) prima del RAG
+    company_name: str = ""                       # contesto per l'input guard
+    company_documents: list[str] = field(default_factory=list)  # nomi dei documenti, per l'input guard
 
 
 @dataclass
@@ -99,6 +147,7 @@ class GenerationResult:
     sources: list[dict]    # only the sources actually cited in the answer
     context: str           # what the model saw (useful for evaluation and debugging)
     retrieved: list[dict]  # all retrieved sources, cited or not
+    question: str = ""     # la domanda usata davvero (eventuali dati sensibili mascherati)
 
 
 # --------------------------------------------------------------------------- #
@@ -115,8 +164,16 @@ def answer_question(
 
     `history` is a list of clean {"role", "content"} messages (question/answer only,
     no context). The caller appends the new exchange after this returns.
-    If `on_token` is given, the answer is streamed through it.
+    If `on_token` is given, the answer is streamed through it (plain text, without the
+    structured post-processing of the citations).
+
+    Raises `GuardrailBlocked` if the input guard rejects the question.
     """
+    if deps.input_guard is not None:
+        query = deps.input_guard.check(
+            query, history[-MAX_HISTORY_MESSAGES:], deps.company_name, deps.company_documents
+        )
+
     context, retrieved = retrieve(
         query=query,
         redis=deps.redis,
@@ -135,13 +192,19 @@ def answer_question(
     )
 
     messages = build_messages(history, query, context)
-    answer = _generate(deps.llm_client, deps.llm_model, messages, on_token)
+    if on_token is None:
+        raw = _generate_structured(deps.llm_client, deps.llm_model, messages)
+        answer, sources = finalize_answer(raw, retrieved)
+    else:
+        answer = _stream(deps.llm_client, deps.llm_model, messages, on_token)
+        sources = extract_used_sources(answer, retrieved)
 
     return GenerationResult(
         answer=answer,
-        sources=extract_used_sources(answer, retrieved),
+        sources=sources,
         context=context,
         retrieved=retrieved,
+        question=query,
     )
 
 
@@ -192,17 +255,13 @@ def _create(client, **kwargs):
     return client.chat.completions.create(**kwargs)
 
 
-def _generate(
-    client, model: str, messages: list[dict], on_token: Callable[[str], None] | None
-) -> str:
+def _generate_structured(client, model: str, messages: list[dict]) -> str:
     # temperature=0: answers should follow the context, not be creative.
-    # Guardrail exceptions (if the client is guardrails-wrapped) propagate to the caller.
-    if on_token is None:
-        response = _create(client, model=model, messages=messages, temperature=0)
-        # Some versions of the guardrails client wrap the OpenAI response in `.llm_response`
-        response = getattr(response, "llm_response", response)
-        return response.choices[0].message.content or ""
+    response = _create(client, model=model, messages=messages, temperature=0, response_format=ANSWER_FORMAT)
+    return response.choices[0].message.content or ""
 
+
+def _stream(client, model: str, messages: list[dict], on_token: Callable[[str], None]) -> str:
     stream = _create(client, model=model, messages=messages, temperature=0, stream=True)
     parts: list[str] = []
     for chunk in stream:
@@ -223,3 +282,31 @@ def extract_used_sources(answer: str, sources: list[dict]) -> list[dict]:
     Sources are built from retrieval metadata, never written by the model."""
     cited = {int(n) for n in re.findall(r"\[(\d+)\]", answer)}
     return [s for s in sources if s["index"] in cited]
+
+
+_MARKER = re.compile(r"\s*\[(\d+)\]")
+
+
+def finalize_answer(raw: str, sources: list[dict]) -> tuple[str, list[dict]]:
+    """Dalla risposta strutturata a (testo, fonti). Garantisce che testo e fonti siano coerenti:
+    - nessuna fonte (ne' marcatore) per saluti, rifiuti e "non ho abbastanza informazioni";
+    - i marcatori che non corrispondono a una fonte recuperata vengono tolti;
+    - se il modello ha usato delle fonti ma ha dimenticato i marcatori, vengono aggiunti in fondo.
+    """
+    try:
+        data = json.loads(raw)
+        answer = str(data["answer"]).strip()
+        found = bool(data["answer_found"])
+        declared = [int(i) for i in data["used_sources"]]
+    except (ValueError, KeyError, TypeError):
+        logger.warning("Unstructured answer from the model: used as plain text.")
+        return raw.strip(), extract_used_sources(raw, sources)
+
+    allowed = {s["index"] for s in sources} if found else set()
+    answer = _MARKER.sub(lambda m: m.group(0) if int(m.group(1)) in allowed else "", answer).strip()
+
+    if answer and allowed and not extract_used_sources(answer, sources):
+        missing = [i for i in dict.fromkeys(declared) if i in allowed]
+        if missing:
+            answer = f"{answer} {''.join(f'[{i}]' for i in missing)}"
+    return answer, extract_used_sources(answer, sources)

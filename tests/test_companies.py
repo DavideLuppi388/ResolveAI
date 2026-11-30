@@ -1,3 +1,5 @@
+import asyncio
+
 from sqlalchemy import text
 
 from backend.database.postgresql.session import async_session_factory
@@ -174,3 +176,40 @@ async def test_admin_endpoints_are_superadmin_only(client, make_user):
         assert (await client.request(method, url, headers=owner)).status_code == 403   # nemmeno il proprietario
         assert (await client.request(method, url)).status_code == 401
     assert (await client.get("/admin/companies/pending", headers=root)).status_code == 200
+
+
+async def test_blank_company_name_is_refused_and_name_trimmed(client, make_user):
+    owner = await make_user("owner@example.com")
+    assert (await client.post("/companies", json={"name": "     "}, headers=owner)).status_code == 422
+    assert (await client.post("/companies", json={"name": "  Acme  "}, headers=owner)).json()["name"] == "Acme"
+
+
+async def test_parallel_creations_get_distinct_ids(client):
+    root = await make_superadmin(client)
+    responses = await asyncio.gather(
+        *[client.post("/companies", json={"name": "Race Co"}, headers=root) for _ in range(6)]
+    )
+    assert [r.status_code for r in responses] == [201] * 6
+    assert len({r.json()["slug"] for r in responses}) == 6
+
+
+async def test_pending_limit_holds_under_parallel_requests(client, make_user):
+    owner = await make_user("owner@example.com")
+    responses = await asyncio.gather(
+        *[client.post("/companies", json={"name": f"Co {n}"}, headers=owner) for n in range(8)]
+    )
+    codes = [r.status_code for r in responses]
+    assert sorted(codes) == [201] * 3 + [409] * 5, codes
+    assert len((await client.get("/companies/mine", headers=owner)).json()) == 3
+
+
+async def test_parallel_member_additions(client, make_user):
+    root = await make_superadmin(client)
+    company = await create_company(client, root)
+    await make_user("staff@example.com")
+    url = f"/companies/{company['id']}/members"
+    responses = await asyncio.gather(
+        *[client.post(url, json={"email": "staff@example.com"}, headers=root) for _ in range(5)]
+    )
+    codes = [r.status_code for r in responses]
+    assert sorted(codes) == [201, 409, 409, 409, 409], codes

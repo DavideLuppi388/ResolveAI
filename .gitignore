@@ -49,3 +49,10 @@ data/uploads/
 # ---- Next.js generated files ----
 next-env.d.ts
 *.tsbuildinfo
+
+# ---- Dati personali e output locali: restano sul disco, fuori da git ----
+backend/test_data/*signed*.pdf
+backend/test_data/eval_questions_chicago.csv
+desktop.ini
+test.txt
+eval_results.csv

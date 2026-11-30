@@ -25,6 +25,7 @@ export default function CompanyPicker({
   const [highlight, setHighlight] = useState(0);
   const root = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
   const listId = useId();
 
   const selected = companies.find((c) => c.id === value);
@@ -51,9 +52,15 @@ export default function CompanyPicker({
     }
   }, [open]);
 
+  // Chiudendo da tastiera il focus torna al pulsante che ha aperto la tendina.
+  function close() {
+    setOpen(false);
+    trigger.current?.focus();
+  }
+
   function choose(id: string) {
     onChange(id);
-    setOpen(false);
+    close();
   }
 
   function onKeyDown(e: KeyboardEvent<HTMLInputElement>) {
@@ -67,13 +74,14 @@ export default function CompanyPicker({
       e.preventDefault();
       if (filtered[highlight]) choose(filtered[highlight].id);
     } else if (e.key === "Escape") {
-      setOpen(false);
+      close();
     }
   }
 
   return (
     <div ref={root} className="relative">
       <button
+        ref={trigger}
         type="button"
         aria-haspopup="listbox"
         aria-expanded={open}

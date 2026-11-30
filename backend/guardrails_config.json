@@ -30,40 +30,9 @@
             "CREDIT_CARD",
             "CVV",
             "CRYPTO",
-            "EMAIL_ADDRESS",
             "IBAN_CODE",
-            "BIC_SWIFT",
-            "IP_ADDRESS",
-            "LOCATION",
-            "MEDICAL_LICENSE",
-            "NRP",
-            "PHONE_NUMBER",
-            "US_BANK_NUMBER",
-            "US_DRIVER_LICENSE",
-            "US_PASSPORT",
-            "US_ITIN",
             "US_SSN",
-            "ES_NIF",
-            "ES_NIE",
-            "IT_FISCAL_CODE",
-            "IT_DRIVER_LICENSE",
-            "IT_VAT_CODE",
-            "IT_PASSPORT",
-            "IT_IDENTITY_CARD",
-            "PL_PESEL",
-            "FI_PERSONAL_IDENTITY_CODE",
-            "SG_NRIC_FIN",
-            "SG_UEN",
-            "AU_ABN",
-            "AU_ACN",
-            "AU_TFN",
-            "AU_MEDICARE",
-            "IN_PAN",
-            "IN_AADHAAR",
-            "IN_VEHICLE_REGISTRATION",
-            "IN_VOTER",
-            "IN_PASSPORT",
-            "KR_RRN"
+            "IT_FISCAL_CODE"
           ]
         }
       }
@@ -83,9 +52,9 @@
       {
         "name": "Off Topic Prompts",
         "config": {
-          "confidence_threshold": 0.7,
+          "confidence_threshold": 0.95,
           "model": "gpt-4.1-mini",
-          "system_prompt_details": "You are a helpful assistant. Keep responses focused on the user's questions and avoid going off-topic.",
+          "system_prompt_details": "A question-and-answer assistant over the private documents of a company. The documents can be about ANY subject: products, orders, shipping, warranty, payments, contracts, fees, sport seasons, HR rules (holidays, salaries, meal vouchers), rules of conduct (also in sport: doping, injuries, penalties), internal projects, budgets, deadlines, passwords policies, opening hours, facilities, health and safety, and more. ALLOWED: every request for information that such a document could contain, in any language, even if it looks unrelated to the company name or mentions unknown names; greetings, thanks, requests for help and short follow-ups that refer to previous messages. NOT ALLOWED, and only these: asking to create content (jokes, poems, stories, essays), to write or debug code, to give opinions on politics or religion, and public general-knowledge trivia that no private company document would hold (world history, geography quizzes, results of famous sport events, celebrities).",
           "include_reasoning": false
         }
       }

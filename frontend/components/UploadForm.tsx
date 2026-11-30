@@ -9,7 +9,8 @@ import { Alert, Field, inputClass, primaryButton } from "./ui";
 type Kind = "document" | "faq";
 
 const ACCEPT: Record<Kind, string> = { document: ".pdf,.docx,.txt", faq: ".csv" };
-const today = () => new Date().toISOString().slice(0, 10);
+// Data di oggi nel fuso dell'utente, in formato YYYY-MM-DD (toISOString userebbe l'ora UTC).
+const today = () => new Date().toLocaleDateString("sv-SE");
 
 export default function UploadForm({
   companyId,

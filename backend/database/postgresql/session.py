@@ -4,7 +4,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 from backend.app.core.config import settings
 
-
 """
 Modulo di Gestione Sessioni Database (SQLAlchemy Async)
 ------------------------------------------------------

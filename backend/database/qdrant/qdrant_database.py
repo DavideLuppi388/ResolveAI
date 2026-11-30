@@ -1,9 +1,11 @@
 import logging
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from qdrant_client import QdrantClient
+from qdrant_client.http.exceptions import UnexpectedResponse
 from qdrant_client.models import (
+    Condition,
     Distance,
     FieldCondition,
     Filter,
@@ -11,6 +13,7 @@ from qdrant_client.models import (
     Fusion,
     FusionQuery,
     KeywordIndexParams,
+    KeywordIndexType,
     MatchValue,
     Modifier,
     PayloadSchemaType,
@@ -26,7 +29,7 @@ from qdrant_client.models import (
 logger = logging.getLogger(__name__)
 
 # Campi su cui si filtra: li indicizzo per avere filtri veloci.
-KEYWORD_INDEXES = ["doc_id", "source_type", "doc_type", "language", "category"]
+KEYWORD_INDEXES = ["doc_id", "source_type", "doc_type", "language", "category", "revision"]
 INTEGER_INDEXES = ["date_ts"]
 
 
@@ -74,7 +77,7 @@ class Qdrant:
             self.client.create_payload_index(
                 collection_name=collection_name,
                 field_name="company_id",
-                field_schema=KeywordIndexParams(type="keyword", is_tenant=True),
+                field_schema=KeywordIndexParams(type=KeywordIndexType.KEYWORD, is_tenant=True),
             )
         for field in INTEGER_INDEXES:
             if field not in existing:
@@ -96,9 +99,10 @@ class Qdrant:
     # Write
     # ------------------------------------------------------------------ #
     @staticmethod
-    def _point_id(doc_id: str, chunk_index: int) -> str:
-        """ID deterministico: stesso documento + stesso chunk -> stesso punto (upsert, mai duplicati)."""
-        return str(uuid.uuid5(uuid.UUID(doc_id), str(chunk_index)))
+    def _point_id(doc_id: str, chunk_index: int, revision: str = "") -> str:
+        """ID deterministico per documento + revisione + chunk: una nuova versione ha punti propri,
+        quindi si scrive accanto alla precedente senza toccarla."""
+        return str(uuid.uuid5(uuid.UUID(doc_id), f"{revision}:{chunk_index}"))
 
     @staticmethod
     def _vectors(embedding: list[float], indices: list[int], values: list[float]) -> dict:
@@ -120,6 +124,7 @@ class Qdrant:
             "date": doc_metadata["date"],
             "date_ts": doc_metadata["date_ts"],
             "content_hash": doc_metadata.get("content_hash"),
+            "revision": doc_metadata.get("revision", ""),
         }
 
     def save_emb_doc(
@@ -131,7 +136,7 @@ class Qdrant:
         doc_metadata: dict,
     ) -> None:
         points = []
-        for chunk, embedding, (indices, values) in zip(chunks, embeddings, sparse_vectors):
+        for chunk, embedding, (indices, values) in zip(chunks, embeddings, sparse_vectors, strict=True):
             chunk_index = chunk.metadata["chunk_index"]  # assegnato in ingestion (globale, non per batch)
 
             payload = {
@@ -146,7 +151,7 @@ class Qdrant:
 
             points.append(
                 PointStruct(
-                    id=self._point_id(doc_metadata["doc_id"], chunk_index),
+                    id=self._point_id(doc_metadata["doc_id"], chunk_index, doc_metadata.get("revision", "")),
                     vector=self._vectors(embedding, indices, values),
                     payload=payload,
                 )
@@ -164,10 +169,12 @@ class Qdrant:
     ) -> None:
         """Each faq_row must contain: question, answer, category, chunk_index."""
         points = []
-        for row, embedding, (indices, values) in zip(faq_rows, embeddings, sparse_vectors):
+        for row, embedding, (indices, values) in zip(faq_rows, embeddings, sparse_vectors, strict=True):
             points.append(
                 PointStruct(
-                    id=self._point_id(doc_metadata["doc_id"], row["chunk_index"]),
+                    id=self._point_id(
+                        doc_metadata["doc_id"], row["chunk_index"], doc_metadata.get("revision", "")
+                    ),
                     vector=self._vectors(embedding, indices, values),
                     payload={
                         **self._base_payload(doc_metadata),
@@ -213,6 +220,40 @@ class Qdrant:
             ),
         )
         logger.info("Deleted existing points for company=%s doc_id=%s.", company_id, doc_id)
+
+    def delete_revision(self, collection_name: str, doc_id: str, company_id: str, revision: str) -> None:
+        """Rimuove i punti di UNA revisione (una nuova versione che non e' andata a buon fine)."""
+        self._delete_where(
+            collection_name,
+            Filter(must=[*self._document_conditions(doc_id, company_id), self._match("revision", revision)]),
+        )
+
+    def delete_other_revisions(
+        self, collection_name: str, doc_id: str, company_id: str, keep_revision: str
+    ) -> None:
+        """Rimuove tutto cio' che del documento NON appartiene a `keep_revision` (le versioni superate,
+        compresi i punti scritti prima che esistessero le revisioni)."""
+        self._delete_where(
+            collection_name,
+            Filter(
+                must=self._document_conditions(doc_id, company_id),
+                must_not=[self._match("revision", keep_revision)],
+            ),
+        )
+
+    @staticmethod
+    def _match(key: str, value: str) -> FieldCondition:
+        return FieldCondition(key=key, match=MatchValue(value=value))
+
+    def _document_conditions(self, doc_id: str, company_id: str) -> list[Condition]:
+        return [self._match("company_id", company_id), self._match("doc_id", doc_id)]
+
+    def _delete_where(self, collection_name: str, query_filter: Filter) -> None:
+        if not self.collection_exists(collection_name):
+            return
+        self.client.delete(
+            collection_name=collection_name, points_selector=FilterSelector(filter=query_filter)
+        )
 
     def delete_by_company(self, collection_name: str, company_id: str) -> None:
         """Rimuove TUTTI i punti di un'azienda (cancellazione dell'azienda)."""
@@ -275,14 +316,20 @@ class Qdrant:
                 )
             )
 
-        response = self.client.query_points(
-            collection_name=collection_name,
-            prefetch=prefetch,
-            query=FusionQuery(fusion=Fusion.RRF),
-            query_filter=query_filter,
-            limit=top_k,
-            with_payload=True,
-        )
+        try:
+            response = self.client.query_points(
+                collection_name=collection_name,
+                prefetch=prefetch,
+                query=FusionQuery(fusion=Fusion.RRF),
+                query_filter=query_filter,
+                limit=top_k,
+                with_payload=True,
+            )
+        except UnexpectedResponse as e:
+            # Installazione nuova: la collection nasce col primo documento. Non e' un errore.
+            if e.status_code == 404 and not self.collection_exists(collection_name):
+                return []
+            raise
         return response.points
 
     def _build_filter(
@@ -297,7 +344,7 @@ class Qdrant:
         if not company_id:
             raise ValueError("company_id is required for every search.")
         # Filtro tenant: sempre presente, e' cio' che isola le aziende.
-        conditions = [FieldCondition(key="company_id", match=MatchValue(value=company_id))]
+        conditions: list[Condition] = [FieldCondition(key="company_id", match=MatchValue(value=company_id))]
 
         for key, value in (
             ("source_type", source_type),
@@ -311,7 +358,7 @@ class Qdrant:
         if date_from is not None:
             # `date` e' salvata come stringa YYYY-MM-DD: filtro sul timestamp numerico `date_ts`
             ts = int(
-                datetime.strptime(date_from, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp()
+                datetime.strptime(date_from, "%Y-%m-%d").replace(tzinfo=UTC).timestamp()
             )
             conditions.append(FieldCondition(key="date_ts", range=Range(gte=ts)))
 

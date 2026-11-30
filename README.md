@@ -1,262 +1,93 @@
 # ResolveAI
 
-**Intelligent support copilot for B2B SaaS** — grounded answers with citations, agent actions, and measurable quality.
+**Ask questions to a company's documents.** Each company uploads its policies, FAQs and documents; users pick a
+company and get answers grounded in that company's files, with citations.
 
-[Python](https://www.python.org/)
-[FastAPI](https://fastapi.tiangolo.com/)
-[Next.js](https://nextjs.org/)
-[OpenAI](https://platform.openai.com/)
-[LangGraph](https://langchain-ai.github.io/langgraph/)
-[Qdrant](https://qdrant.tech/)
-
-> **Status:** Under active development. The architecture and roadmap below reflect the target system; application code is being built in phases.
-
-| Live demo   | Evaluation            |
-| ----------- | --------------------- |
-| Coming soon | Metrics TBD (Phase 3) |
-
----
-
-## The problem
-
-**AcmeCloud** is a fictional B2B SaaS company with hundreds of help articles and thousands of resolved support tickets. Tier-1 agents spend a large share of their time searching internal docs and ticket history instead of helping customers.
-
-Customers wait longer. Answers vary in quality. Escalations are missed when sentiment or urgency is unclear.
-
-## The solution
-
-**ResolveAI** is an AI support copilot that:
-
-- **Retrieves** relevant knowledge from private documentation and past tickets (RAG)
-- **Answers** with inline citations so agents can verify every claim
-- **Acts** via tools - order lookup, ticket creation, human escalation
-- **Measures** answer quality with automated evaluation (Ragas) and production tracing (LangSmith)
-
-The repository uses **synthetic AcmeCloud data** (FAQs, markdown docs, fake ticket exports) so the project can stay public without NDA concerns.
+> **Status:** under active development. It runs locally with Docker; there is no hosted demo.
 
 ---
 
 ## What it does
 
-| Capability             | Description                                                                                        |
-| ---------------------- | -------------------------------------------------------------------------------------------------- |
-| **RAG**                | Chunk, embed, and retrieve from a vector store; hybrid dense + sparse search with query expansion |
-| **Citations**          | Responses reference source chunks (`[1]`, `[2]`) shown in the chat UI                             |
-| **Prompt engineering** | Versioned system prompts, few-shot examples, guardrails when retrieval confidence is low           |
-| **Agent + tools**      | LangGraph orchestration with OpenAI function calling for support workflows                         |
-| **Streaming chat**     | Server-sent events from FastAPI to a Next.js chat interface                                        |
-| **Evaluation**         | Golden Q&A set scored with Ragas (faithfulness, relevancy, context precision)                      |
-| **Observability**      | LangSmith traces for prompts, retrieval, and tool calls                                            |
+| Area | Details |
+| --- | --- |
+| **Multi-company RAG** | One Qdrant collection; every search is filtered by `company_id`, so companies never see each other's data |
+| **Retrieval** | Hybrid search (OpenAI embeddings + BM25 in the company's language), query rewriting and expansion, rank fusion, embedding cache in Redis |
+| **Answers** | Structured output: reply in the language of the question, `[n]` citations that always match the listed sources, explicit "not enough information" |
+| **Guardrails** | Moderation, jailbreak and off-topic checks plus masking of sensitive numbers, applied to the **question only** (never to the documents) |
+| **Documents** | PDF, DOCX, TXT and FAQ CSV; background indexing with status; updating a document is safe (the old version keeps answering until the new one is ready) |
+| **Accounts** | JWT authentication, argon2 passwords, company staff roles, approval of new companies, rate limits |
+| **Web UI** | Chat with history and feedback, company page for documents, admin page with usage numbers |
 
 ---
 
 ## Architecture
 
 ```mermaid
-flowchart TB
-  subgraph client [Next.js Frontend]
-    ChatUI[Chat UI with citations]
-    AdminUI[Admin ingest and eval]
-  end
-  subgraph api [FastAPI Backend]
-    ChatAPI["/chat stream"]
-    IngestAPI["/ingest"]
-    EvalAPI["/evaluate"]
-    Agent[Agent Orchestrator]
-    RAG[RAG Pipeline]
-    Tools[Tool Layer]
-  end
-  subgraph data [Data Layer]
-    PG[(PostgreSQL)]
-    Qdrant[(Qdrant Vector DB)]
-    Redis[(Redis cache)]
-  end
-  subgraph external [External Services]
-    OpenAI[OpenAI API]
-    LangSmith[LangSmith tracing]
-  end
-  ChatUI --> ChatAPI
-  AdminUI --> IngestAPI
-  ChatAPI --> Agent
-  Agent --> RAG
-  Agent --> Tools
-  RAG --> Qdrant
-  RAG --> OpenAI
-  Agent --> OpenAI
-  Tools --> PG
-  ChatAPI --> PG
-  IngestAPI --> Qdrant
-  Agent --> LangSmith
+flowchart LR
+  UI[Next.js UI] -->|REST + JWT| API[FastAPI]
+  API --> PG[(PostgreSQL<br/>users, companies, documents,<br/>conversations)]
+  API --> QD[(Qdrant<br/>chunks of every company)]
+  API --> RD[(Redis<br/>cache, rate limits)]
+  API --> OA[OpenAI<br/>embeddings, answers, guardrails]
+  API --> FS[Disk<br/>original files]
 ```
 
-**Request flow (FAQ question):**
+**A question:** guardrails check the question → it is rewritten and expanded → hybrid search in Qdrant, only on
+the selected company → the model answers from those chunks with citations → question and answer are saved.
 
-1. User sends a message in the chat UI.
-2. The agent classifies intent and optionally rewrites the query for retrieval.
-3. RAG fetches top chunks from Qdrant (hybrid search, optional reranking).
-4. The LLM generates a grounded answer with citations.
-5. If needed, tools run (`lookup_order`, `create_support_ticket`, `escalate_to_human`).
-6. The response streams to the client; the turn is logged and traced.
+**A document:** the upload is stored and registered in Postgres (`processing`) → chunked and embedded in the
+background → written to Qdrant as a new revision → activated, and the previous revision is removed.
 
 ---
 
 ## Tech stack
 
-| Layer             | Technology                       | Role                                              |
-| ----------------- | -------------------------------- | ------------------------------------------------- |
-| **LLM**           | OpenAI `gpt-4.1-mini`            | Chat completions, classification, query rewriting |
-| **Embeddings**    | OpenAI `text-embedding-3-small`  | Document and query vectors                        |
-| **Backend**       | Python 3.12, FastAPI             | REST + SSE APIs, agent orchestration              |
-| **Frontend**      | Next.js 15, TypeScript, Tailwind | Chat UI, admin ingest UI                          |
-| **Vector DB**     | Qdrant                           | Semantic + hybrid retrieval                       |
-| **Database**      | PostgreSQL                       | Conversations, messages, tool audit log           |
-| **Cache**         | Redis                            | Embedding and retrieval cache                     |
-| **Orchestration** | LangGraph                        | Multi-step agent with tool calling                |
-| **Evaluation**    | Ragas                            | RAG quality metrics on a golden dataset           |
-| **Observability** | LangSmith                        | Traces, prompt debugging                          |
-| **Infra**         | Docker Compose, GitHub Actions   | Local dev and CI                                  |
-
----
-
-## Features
-
-### Implemented
-
-- Monorepo scaffold (backend, frontend, data, Docker Compose, CI)
-- FastAPI health check and streaming chat shell (SSE)
-- Next.js chat and admin UI shells
-- Versioned prompt templates and golden eval dataset stub
-
-### Planned
-
-- Document ingestion (PDF, docx, CSV) with chunking and metadata
-- Vector indexing in Qdrant with OpenAI embeddings
-- Hybrid retrieval with query expansion and citation enforcement
-- Versioned prompts and low-confidence refusal guardrails
-- Streaming chat API with conversation persistence
-- LangGraph agent with tools:
-  - `lookup_order(order_id)` - mock order status from PostgreSQL
-  - `create_support_ticket(summary, priority)` - create ticket record
-  - `escalate_to_human(reason)` - flag conversation for a human agent
-- Ragas evaluation harness and golden dataset
-- LangSmith tracing and user feedback (thumbs up/down)
-- Docker Compose stack and CI workflow
-- Live demo deployment
-
----
-
-## Example interactions
-
-**Billing FAQ (RAG + citations)**
-
-> User: I was charged twice for my Pro plan last month. How do I get a refund?
->
-> ResolveAI: Retrieves the billing FAQ and refund policy, then answers with citations to the relevant doc sections.
-
-**Account action (tool calling)**
-
-> User: What is the status of order AC-1042?
->
-> ResolveAI: Calls `lookup_order("AC-1042")` and returns order status from the mock database.
-
-**Escalation (agent routing)**
-
-> User: I need to speak to someone now - our production API has been down for an hour.
->
-> ResolveAI: Classifies high urgency, calls `escalate_to_human`, and confirms a human agent will follow up.
-
----
-
-## Project structure
-
-```
-ResolveAI/
-├── backend/
-│   ├── app/
-│   │   ├── api/          # FastAPI routes (chat, ingest, evaluate, health)
-│   │   ├── agents/       # LangGraph orchestrator (Phase 4)
-│   │   ├── rag/          # chunk, embed, retrieve, rerank
-│   │   ├── tools/        # order lookup, tickets, escalation
-│   │   ├── prompts/      # versioned templates
-│   │   ├── models/       # Pydantic schemas
-│   │   └── core/         # config, logging
-│   ├── database/
-│   │   └── postgresql/   # ORM models, repositories, migrations
-│   ├── eval/             # Ragas runner + golden data
-│   └── tests/
-├── frontend/
-│   ├── app/              # pages (home, chat, admin)
-│   ├── components/       # chat UI, layout
-│   ├── lib/              # API client (SSE, ingest)
-│   └── types/
-├── data/                 # synthetic AcmeCloud docs, FAQs, tickets
-├── .github/workflows/    # lint, test, eval smoke
-└── README.md
-```
-
----
-
-## Roadmap
-
-| Phase | Focus      | Deliverables                                                                             |
-| ----- | ---------- | ---------------------------------------------------------------------------------------- |
-| **1** | Foundation | Monorepo, FastAPI health check, streaming chat shell, PostgreSQL schema                 |
-| **2** | RAG        | Ingest pipeline, Qdrant indexing, retrieval in chat, citation UI                        |
-| **3** | Quality    | Versioned prompts, hybrid search, query rewriting, Ragas eval v1                        |
-| **4** | Agent      | LangGraph + three tools, escalation flow, LangSmith                                     |
-| **5** | Polish     | Live demo, CI, README metrics, demo recording                                            |
+| Layer | Technology |
+| --- | --- |
+| LLM and embeddings | OpenAI `gpt-4.1-mini`, `text-embedding-3-small` |
+| Backend | Python 3.12, FastAPI, SQLAlchemy (async), Alembic |
+| Frontend | Next.js 15, TypeScript, Tailwind CSS |
+| Data | PostgreSQL 17, Qdrant 1.18, Redis 7 (Docker Compose) |
+| Safety | openai-guardrails |
 
 ---
 
 ## Getting started
 
-### Clone the repository
+Prerequisites: Python 3.12+, [uv](https://docs.astral.sh/uv/), Node.js 22+, Docker Desktop, an OpenAI API key.
 
 ```bash
 git clone https://github.com/DavideLuppi388/ResolveAI.git
 cd ResolveAI
 ```
 
-### Prerequisites
-
-- Python 3.12+
-- Node.js 22+
-- [uv](https://docs.astral.sh/uv/)
-- Docker Desktop (for PostgreSQL, Qdrant and Redis)
-
-### Local services (PostgreSQL, Qdrant, Redis)
+### 1. Local services (PostgreSQL, Qdrant, Redis)
 
 ```bash
-docker compose up -d      # avvia i tre servizi (dati nei volumi Docker)
-docker compose ps         # attendi "healthy"
+docker compose up -d      # data is kept in Docker volumes
+docker compose ps         # wait until the three services are "healthy"
 ```
 
-Porte: PostgreSQL `5433`, Qdrant `6333` (REST) / `6334` (gRPC), Redis `6379`.
-`docker compose down` ferma tutto mantenendo i dati; `docker compose down -v` li cancella.
+Ports: PostgreSQL `5433`, Qdrant `6333` (REST) / `6334` (gRPC), Redis `6379`.
+`docker compose down` stops everything and keeps the data; `docker compose down -v` deletes it.
 
-### Backend
-
-Un solo progetto Python (`pyproject.toml` nella root, gestito con [uv](https://docs.astral.sh/uv/)):
+### 2. Backend
 
 ```bash
-uv sync                                  # runtime + gruppo dev (uv sync --group eval aggiunge Ragas)
-copy backend\.env.example backend\.env   # poi compila OPENAI_API_KEY e JWT_SECRET
-alembic upgrade head                     # crea le tabelle (serve `docker compose up -d`)
-python -m backend.scripts.create_superadmin --email tu@example.com --name "Il Tuo Nome"
-uvicorn backend.app.main:app --reload --port 8000   # oppure: python run_api.py
+uv sync                                    # installs everything, including the spaCy model used by guardrails
+copy backend\.env.example backend\.env     # then fill in OPENAI_API_KEY and JWT_SECRET
+alembic upgrade head                       # creates the tables
+python -m backend.scripts.create_superadmin --email you@example.com --name "Your Name"
+python run_api.py                          # or: uvicorn backend.app.main:app --reload --port 8000
 ```
 
-Lancia sempre dalla root del repo: eseguire `backend/app/main.py` direttamente dà `No module named 'backend'`.
-
-- Documentazione interattiva (Swagger): http://localhost:8000/docs - "Authorize" con email e password.
+- Interactive API documentation: http://localhost:8000/docs ("Authorize" with your email and password)
 - Health check: http://localhost:8000/health
-- Il superadmin crea le aziende (`POST /companies`) e vi aggiunge lo staff (`POST /companies/{id}/members`);
-  lo staff carica documenti e FAQ (`POST /companies/{id}/documents`); gli utenti fanno domande
-  (`POST /companies/{id}/chat`).
-- Test: `uv run pytest` (usa il database `resolveai_test` nello stesso Postgres del compose).
-- `python main_test.py` resta lo strumento per provare il RAG da terminale (richiede anche `JWT_SECRET`).
+- Always run commands from the repository root (running `backend/app/main.py` directly fails with
+  `No module named 'backend'`).
 
-### Frontend
+### 3. Frontend
 
 ```bash
 cd frontend
@@ -265,62 +96,94 @@ copy .env.local.example .env.local
 npm run dev
 ```
 
-Open http://localhost:3000 (the API must be running). Pages: login/register (users and companies), chat with a
-company dropdown, company page for uploading documents, admin page to approve new companies. Details in
-[frontend/README.md](frontend/README.md).
+Open http://localhost:3000. Pages are described in [frontend/README.md](frontend/README.md).
 
-### Environment variables
+### First use
 
-| Variable            | Purpose                         |
-| ------------------- | ------------------------------- |
-| `OPENAI_API_KEY`    | Chat completions and embeddings |
-| `LANGCHAIN_API_KEY` | LangSmith tracing (optional)    |
-| `DATABASE_URL`      | PostgreSQL connection string    |
-| `JWT_SECRET`        | Firma dei token di accesso (min. 32 caratteri, obbligatorio) |
-| `REDIS_URL`         | Cache connection string         |
-| `QDRANT_URL`        | Qdrant HTTP endpoint            |
-| `QDRANT_API_KEY`    | Qdrant API key (if using cloud) |
-| `NEXT_PUBLIC_API_URL` | Frontend URL for backend API  |
+1. Register a company from the UI (or create one as superadmin).
+2. As superadmin, approve it in the **Admin** page.
+3. In **My company**, upload a document or a FAQ CSV (columns `question,answer,category`) and wait for `ready`.
+4. Open **Chat**, choose the company and ask.
 
 ---
 
-## Evaluation
+## Configuration (`backend/.env`)
 
-ResolveAI uses **[Ragas](https://docs.ragas.io/)** on a curated golden dataset (question, expected sources, reference answers) to track:
+| Variable | Purpose |
+| --- | --- |
+| `OPENAI_API_KEY` | Answers, embeddings and guardrails |
+| `JWT_SECRET` | Signs the access tokens (required, at least 32 characters; never commit it) |
+| `DATABASE_URL`, `REDIS_URL`, `QDRANT_URL` | Services. Use `127.0.0.1`: on Windows `localhost` adds about 2 s per connection |
+| `CORS_ORIGINS` | Addresses of the web UI, comma separated |
+| `USE_GUARDRAILS` | `false` disables the question checks |
+| `LOGIN_MAX_FAILURES`, `REGISTER_PER_HOUR`, `CHAT_PER_MINUTE`, `CHAT_PER_DAY` | Rate limits (not applied if Redis is down) |
+| `UPLOAD_DIR`, `MAX_UPLOAD_MB` | Where originals are stored and the upload size limit |
 
-- **Faithfulness** - Is the answer supported by retrieved context?
-- **Answer relevancy** - Does the answer address the question?
-- **Context precision** - Are the retrieved chunks on-topic?
+The frontend needs only `NEXT_PUBLIC_API_URL` (`frontend/.env.local`).
 
-**Target command (after Phase 3):**
+---
+
+## API overview
+
+| Endpoint | Who |
+| --- | --- |
+| `POST /auth/register`, `POST /auth/login`, `GET /auth/me` | everyone |
+| `GET /companies`, `GET /companies/mine`, `POST /companies` | signed-in users (new companies wait for approval) |
+| `/companies/{id}/documents...` | company staff |
+| `/companies/{id}/members...` | company admins |
+| `POST /companies/{id}/chat`, `/conversations...`, `/messages/{id}/feedback` | signed-in users (their own history) |
+| `/admin/companies...` | superadmins: usage numbers, approval, deletion |
+
+---
+
+## Development
 
 ```bash
-python -m eval.run
+uv run pytest            # needs `docker compose up -d`; uses the separate database resolveai_test
+uv run ruff check .
+uv run mypy
+cd frontend && npm run typecheck && npm run lint && npm run build
+```
+
+Tools in the repository root:
+
+- `main_test.py`: try the RAG from the terminal (chat) or evaluate it on a CSV of questions
+  (`MODE = "eval"`, see `backend/test_data/eval_questions.csv`).
+- `check_qdrant.py`: shows the collections; with `--reset` (and a typed confirmation) it wipes them.
+
+### Project structure
+
+```
+ResolveAI/
+├── backend/
+│   ├── app/
+│   │   ├── api/          # FastAPI routes and dependencies
+│   │   ├── core/         # RAG, ingestion, documents, guardrails, security, config
+│   │   └── models/       # request/response schemas
+│   ├── database/         # PostgreSQL (models, repositories, migrations), Qdrant, Redis
+│   ├── scripts/          # create_superadmin
+│   └── test_data/        # sample documents and evaluation questions
+├── frontend/             # Next.js UI (app/, components/, lib/)
+├── tests/                # pytest
+├── docker-compose.yml
+└── pyproject.toml
 ```
 
 ---
 
-## Cost estimate
+## Limitations and possible next steps
 
-Approximate cost for local development and demos:
-
-| Service                             | Estimate                                      |
-| ----------------------------------- | --------------------------------------------- |
-| OpenAI (`gpt-4o-mini` + embeddings) | Under **$10** for a full build-and-demo cycle |
-| Qdrant (Docker locally)             | Free                                          |
-| LangSmith (free tier)               | Free                                          |
+- No answer streaming; background indexing runs inside the API process (a crash leaves a document
+  `processing`, which can be retried after 15 minutes).
+- The access token is kept in `localStorage`; for production move it to an httpOnly cookie, add refresh
+  tokens and serve everything over HTTPS.
+- No password recovery, no page to manage company staff (the API has it).
+- Evaluation uses simple string checks; tools such as Ragas are not wired in yet.
 
 ---
 
 ## Author
 
-**Davide Luppi**
+**Davide Luppi** — GitHub: [@DavideLuppi388](https://github.com/DavideLuppi388)
 
-- GitHub: [@DavideLuppi388](https://github.com/DavideLuppi388)
-- Repository: [github.com/DavideLuppi388/ResolveAI](https://github.com/DavideLuppi388/ResolveAI)
-
----
-
-## Acknowledgments
-
-Built as a portfolio project demonstrating modern AI engineering: RAG, prompt engineering, agents, evaluation, and production-oriented APIs.
+Built as a portfolio project about RAG, multi-tenancy and production-oriented APIs.

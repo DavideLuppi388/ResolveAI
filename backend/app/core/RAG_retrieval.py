@@ -2,8 +2,9 @@ import json
 import logging
 import re
 from collections import defaultdict
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from typing import Callable
+from typing import Any
 
 from fastembed import SparseTextEmbedding
 from openai import OpenAI
@@ -187,7 +188,7 @@ def _embed_queries(
     sparse_kind = "sparse:bm25"
 
     dense_by_q: dict[str, list[float]] = {}
-    sparse_by_q: dict[str, tuple[list[int], list[float]]] = {}
+    sparse_by_q: dict[str, Any] = {}  # (indices, values): tupla da fastembed, lista dalla cache
     missed: list[str] = []
 
     for q in queries:
@@ -208,7 +209,7 @@ def _embed_queries(
         new_sparse = [
             (r.indices.tolist(), r.values.tolist()) for r in bm25_model.query_embed(missed)
         ]
-        for q, d, s in zip(missed, new_dense, new_sparse):
+        for q, d, s in zip(missed, new_dense, new_sparse, strict=True):
             redis.set_emb(company_id, q, dense_kind, d)
             redis.set_emb(company_id, q, sparse_kind, s)
             dense_by_q[q] = d
@@ -263,7 +264,7 @@ def _point_key(point) -> tuple:
 
 def _rrf_fusion(results_per_query: list[list], k: int = 60) -> list:
     rrf_scores: dict[tuple, float] = defaultdict(float)
-    seen: dict[tuple, object] = {}
+    seen: dict[tuple, Any] = {}
 
     for hits in results_per_query:
         for rank, point in enumerate(hits, start=1):
@@ -297,7 +298,7 @@ def _rerank(
         logger.exception("Reranker failed, falling back to RRF order.")
         return candidates[:top_k]
 
-    for point, score in zip(candidates, scores):
+    for point, score in zip(candidates, scores, strict=True):
         point.score = score
 
     ranked = sorted(candidates, key=lambda p: p.score, reverse=True)
