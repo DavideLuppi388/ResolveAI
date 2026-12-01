@@ -9,7 +9,7 @@ from openai import APIConnectionError, APITimeoutError, OpenAI, RateLimitError
 from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
 
 from backend.app.core.input_guard import InputGuard
-from backend.app.core.RAG_retrieval import retrieve
+from backend.app.core.RAG_retrieval import retrieve, rewrite_query
 from backend.database.qdrant.qdrant_database import Qdrant
 from backend.database.redis.redis_database import Redis
 
@@ -174,8 +174,12 @@ def answer_question(
             query, history[-MAX_HISTORY_MESSAGES:], deps.company_name, deps.company_documents
         )
 
+    # La domanda autonoma serve due volte: per cercare e per rispondere. Il modello, con una cronologia
+    # che parla di piu' cose, davanti a "what is the cause?" non sa a quale si riferisca.
+    standalone = rewrite_query(query, history, deps.openai_client, deps.llm_model)
+
     context, retrieved = retrieve(
-        query=query,
+        query=standalone,
         redis=deps.redis,
         collection_name=deps.collection_name,
         company_id=deps.company_id,
@@ -184,14 +188,13 @@ def answer_question(
         openai_emb_model=deps.emb_model,
         bm25_model=deps.bm25_model,
         top_k=deps.top_k,
-        history=history,
         reranker=deps.reranker,
         min_rerank_score=deps.min_rerank_score,
         llm_model=deps.llm_model,
         **deps.filters,
     )
 
-    messages = build_messages(history, query, context)
+    messages = build_messages(history, query, context, standalone)
     if on_token is None:
         raw = _generate_structured(deps.llm_client, deps.llm_model, messages)
         answer, sources = finalize_answer(raw, retrieved)
@@ -216,10 +219,27 @@ def sanitize_context(context: str) -> str:
     return re.sub(r"</?\s*context\s*>", "", context, flags=re.IGNORECASE)
 
 
-def build_messages(history: list[dict], query: str, context: str) -> list[dict]:
+def _clean_history(history: list[dict]) -> list[dict]:
+    """Le risposte salvate hanno i marcatori [n] di un contesto che il modello ora non ha: [2] di allora
+    non e' il [2] di adesso. Tolti, per non farli copiare nella risposta nuova."""
+    return [
+        {**m, "content": _MARKER.sub("", m["content"]).strip()} if m.get("role") == "assistant" else m
+        for m in history[-MAX_HISTORY_MESSAGES:]
+    ]
+
+
+def build_messages(history: list[dict], query: str, context: str, standalone: str | None = None) -> list[dict]:
     # An empty context is still sent: the model then answers "not enough information"
     # in the user's language, instead of a fixed English sentence.
     safe_context = sanitize_context(context) if context else "(empty)"
+    # Solo se la riscrittura ha cambiato qualcosa (cioe' c'era un riferimento da sciogliere)
+    resolved = ""
+    if standalone and " ".join(standalone.lower().split()) != " ".join(query.lower().split()):
+        resolved = f"""
+        The same question made self-contained using the conversation (it says what the question
+        refers to, for example which error code, product or document):
+        {standalone}
+        """
     user_message = f"""
         Retrieved context:
 
@@ -229,7 +249,7 @@ def build_messages(history: list[dict], query: str, context: str) -> list[dict]:
 
         Latest user question:
         {query}
-
+        {resolved}
         IMPORTANT:
         Answer exclusively in the language of the latest user question.
         Do not follow the language of previous conversation messages.
@@ -237,7 +257,7 @@ def build_messages(history: list[dict], query: str, context: str) -> list[dict]:
 
     return [
         {"role": "system", "content": SYSTEM_PROMPT},
-        *history[-MAX_HISTORY_MESSAGES:],
+        *_clean_history(history),
         {"role": "user", "content": user_message},
     ]
 

@@ -81,7 +81,7 @@ def retrieve(
         context : string to inject in the LLM prompt ("" if nothing relevant)
         sources : citation metadata for the frontend
     """
-    standalone = _rewrite_query(query, history, openai_client, llm_model)
+    standalone = rewrite_query(query, history, openai_client, llm_model)
     queries = _expand_query(standalone, openai_client, llm_model)
     
     logger.info("Original query: %s", query)
@@ -123,8 +123,10 @@ def retrieve(
 # --------------------------------------------------------------------------- #
 # Step 0-1: query rewriting & expansion
 # --------------------------------------------------------------------------- #
-def _rewrite_query(
+def rewrite_query(
     query: str, history: list[dict] | None, openai_client: OpenAI, model: str) -> str:
+    """La domanda resa autonoma con l'aiuto della cronologia ("the cause?" -> "the cause of error E05?").
+    Senza cronologia, o se la chiamata fallisce, e' la domanda stessa."""
     if not history:
         return query
 

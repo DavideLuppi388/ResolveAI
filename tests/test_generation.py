@@ -75,6 +75,7 @@ def test_the_question_used_by_the_rag_is_the_one_returned_by_the_guard(monkeypat
         return "ctx", SOURCES
 
     monkeypatch.setattr(generation, "retrieve", fake_retrieve)
+    monkeypatch.setattr(generation, "rewrite_query", lambda query, *a: query)
     monkeypatch.setattr(generation, "_generate_structured", lambda *a: model_reply("Done [1]."))
     guard = _Guard(result="card <CREDIT_CARD>")
     history = [{"role": "user", "content": str(n)} for n in range(10)]
@@ -86,6 +87,56 @@ def test_the_question_used_by_the_rag_is_the_one_returned_by_the_guard(monkeypat
     question, turns, company, documents = guard.calls[0]
     assert question == "card 4111 1111 1111 1111" and company == "Acme" and documents == ["Manual"]
     assert len(turns) == 6
+
+
+HISTORY = [
+    {"role": "user", "content": "What does error code E03 mean?"},
+    {"role": "assistant", "content": "E03 means the dustbin is missing or full [2]."},
+    {"role": "user", "content": "What should I do if the robot shows error E05?"},
+    {"role": "assistant", "content": "Clear 0.5 m in front of the dock [2]."},
+]
+
+
+def test_a_follow_up_is_searched_and_answered_as_the_rewritten_question(monkeypatch):
+    """"what is the cause?" dopo E03 ed E05: ricerca e modello ricevono la domanda con l'E05 scritto."""
+    seen = {}
+
+    def fake_retrieve(**kwargs):
+        seen["retrieve"] = kwargs
+        return "ctx", SOURCES
+
+    def fake_generate(client, model, messages):
+        seen["messages"] = messages
+        return model_reply("Cannot find the dock [1].")
+
+    monkeypatch.setattr(generation, "retrieve", fake_retrieve)
+    monkeypatch.setattr(generation, "rewrite_query", lambda *a: "What is the cause of error E05?")
+    monkeypatch.setattr(generation, "_generate_structured", fake_generate)
+
+    answer_question("what is the cause?", HISTORY, _deps(_Guard()))
+
+    assert seen["retrieve"]["query"] == "What is the cause of error E05?"
+    assert "history" not in seen["retrieve"]  # gia' riscritta: non va riscritta una seconda volta
+    last = seen["messages"][-1]["content"]
+    assert "what is the cause?" in last and "What is the cause of error E05?" in last
+
+
+def test_the_rewritten_question_is_added_only_when_it_adds_something():
+    unchanged = generation.build_messages(HISTORY, "How long is the warranty?", "ctx", " how long is  the warranty? ")
+    assert "self-contained" not in unchanged[-1]["content"]
+    assert "self-contained" not in generation.build_messages([], "How long is the warranty?", "ctx")[-1]["content"]
+    changed = generation.build_messages(HISTORY, "and E05?", "ctx", "What does error code E05 mean?")
+    assert "What does error code E05 mean?" in changed[-1]["content"]
+
+
+def test_old_citation_markers_are_not_sent_back_to_the_model():
+    messages = generation.build_messages(HISTORY, "and E05?", "ctx")
+    assert [m["content"] for m in messages[1:5]] == [
+        "What does error code E03 mean?",
+        "E03 means the dustbin is missing or full.",
+        "What should I do if the robot shows error E05?",
+        "Clear 0.5 m in front of the dock.",
+    ]
 
 
 def test_a_blocked_question_never_reaches_the_documents(monkeypatch):
