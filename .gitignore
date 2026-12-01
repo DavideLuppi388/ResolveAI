@@ -56,3 +56,6 @@ backend/test_data/eval_questions_chicago.csv
 desktop.ini
 test.txt
 eval_results.csv
+
+# benchmark (output di benchmark.py)
+benchmark_results/

@@ -9,6 +9,7 @@ from openai import APIConnectionError, APITimeoutError, OpenAI, RateLimitError
 from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
 
 from backend.app.core.input_guard import InputGuard
+from backend.app.core.metrics import Metrics
 from backend.app.core.RAG_retrieval import retrieve, rewrite_query
 from backend.database.qdrant.qdrant_database import Qdrant
 from backend.database.redis.redis_database import Redis
@@ -158,6 +159,7 @@ def answer_question(
     history: list[dict],
     deps: RagDeps,
     on_token: Callable[[str], None] | None = None,
+    metrics: Metrics | None = None,
 ) -> GenerationResult:
     """
     Retrieve context, generate a grounded answer, and return it with its sources.
@@ -167,16 +169,23 @@ def answer_question(
     If `on_token` is given, the answer is streamed through it (plain text, without the
     structured post-processing of the citations).
 
+    If `metrics` is given, it is filled with the time and tokens of each stage.
+
     Raises `GuardrailBlocked` if the input guard rejects the question.
     """
+    metrics = metrics or Metrics()
+    # Il pre-controllo (moderazione, dati sensibili) e' subito; quelli con il modello girano mentre si cerca
+    # nei documenti. Prima di rispondere se ne aspetta l'esito (vedi sotto).
+    pending = None
     if deps.input_guard is not None:
-        query = deps.input_guard.check(
-            query, history[-MAX_HISTORY_MESSAGES:], deps.company_name, deps.company_documents
+        pending = deps.input_guard.begin(
+            query, history[-MAX_HISTORY_MESSAGES:], deps.company_name, deps.company_documents, metrics
         )
+        query = pending.text
 
     # La domanda autonoma serve due volte: per cercare e per rispondere. Il modello, con una cronologia
     # che parla di piu' cose, davanti a "what is the cause?" non sa a quale si riferisca.
-    standalone = rewrite_query(query, history, deps.openai_client, deps.llm_model)
+    standalone = rewrite_query(query, history, deps.openai_client, deps.llm_model, metrics)
 
     context, retrieved = retrieve(
         query=standalone,
@@ -191,16 +200,22 @@ def answer_question(
         reranker=deps.reranker,
         min_rerank_score=deps.min_rerank_score,
         llm_model=deps.llm_model,
+        metrics=metrics,
         **deps.filters,
     )
 
+    if pending is not None:
+        with metrics.stage("guardrails"):   # solo l'attesa che resta dopo la ricerca
+            pending.wait()                  # se la domanda va bloccata, solleva GuardrailBlocked
+
     messages = build_messages(history, query, context, standalone)
-    if on_token is None:
-        raw = _generate_structured(deps.llm_client, deps.llm_model, messages)
-        answer, sources = finalize_answer(raw, retrieved)
-    else:
-        answer = _stream(deps.llm_client, deps.llm_model, messages, on_token)
-        sources = extract_used_sources(answer, retrieved)
+    with metrics.stage("generation"):
+        if on_token is None:
+            raw = _generate_structured(deps.llm_client, deps.llm_model, messages, metrics)
+            answer, sources = finalize_answer(raw, retrieved)
+        else:
+            answer = _stream(deps.llm_client, deps.llm_model, messages, on_token)
+            sources = extract_used_sources(answer, retrieved)
 
     return GenerationResult(
         answer=answer,
@@ -275,9 +290,11 @@ def _create(client, **kwargs):
     return client.chat.completions.create(**kwargs)
 
 
-def _generate_structured(client, model: str, messages: list[dict]) -> str:
+def _generate_structured(client, model: str, messages: list[dict], metrics: Metrics | None = None) -> str:
     # temperature=0: answers should follow the context, not be creative.
     response = _create(client, model=model, messages=messages, temperature=0, response_format=ANSWER_FORMAT)
+    if metrics is not None:
+        metrics.add_response("generation", response)
     return response.choices[0].message.content or ""
 
 

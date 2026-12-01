@@ -1,3 +1,4 @@
+import hashlib
 import json
 import logging
 import re
@@ -9,6 +10,7 @@ from typing import Any
 from fastembed import SparseTextEmbedding
 from openai import OpenAI
 
+from backend.app.core.metrics import Metrics
 from backend.database.qdrant.qdrant_database import Qdrant
 from backend.database.redis.redis_database import Redis
 
@@ -40,6 +42,9 @@ Generate 3 alternative reformulations of the user's question. Each one must:
 Return ONLY a JSON object: {"queries": ["...", "...", "..."]}
 """
 
+# Le riformulazioni dipendono dal prompt: se cambia, le vecchie non si riusano.
+EXPANSION_KIND = f"expansion:{hashlib.sha1(QUERY_EXPANSION_PROMPT.encode()).hexdigest()[:8]}"
+
 
 # --------------------------------------------------------------------------- #
 # Public entry point
@@ -66,6 +71,7 @@ def retrieve(
     language: str | None = None,
     doc_type: str | None = None,
     date_from: str | None = None,
+    metrics: Metrics | None = None,
 ) -> tuple[str, list[dict]]:
     """
     Retrieval pipeline:
@@ -81,66 +87,77 @@ def retrieve(
         context : string to inject in the LLM prompt ("" if nothing relevant)
         sources : citation metadata for the frontend
     """
-    standalone = rewrite_query(query, history, openai_client, llm_model)
-    queries = _expand_query(standalone, openai_client, llm_model)
-    
+    metrics = metrics or Metrics()
+    standalone = rewrite_query(query, history, openai_client, llm_model, metrics)
+    queries = _expand_query(standalone, openai_client, llm_model, metrics, redis, company_id)
+
     logger.info("Original query: %s", query)
     logger.info("Standalone query: %s", standalone)
     logger.info("Expanded queries: %s", queries)
 
     dense_embs, sparse_embs = _embed_queries(
-        queries, redis, company_id, openai_client, openai_emb_model, bm25_model
+        queries, redis, company_id, openai_client, openai_emb_model, bm25_model, metrics
     )
 
-    results_per_query = _search_all(
-        dense_embeddings=dense_embs,
-        sparse_embeddings=sparse_embs,
-        qdrant_client=qdrant_client,
-        collection_name=collection_name,
-        company_id=company_id,
-        top_k=candidate_k,
-        source_type=source_type,
-        category=category,
-        language=language,
-        doc_type=doc_type,
-        date_from=date_from,
-    )
+    with metrics.stage("search"):
+        results_per_query = _search_all(
+            dense_embeddings=dense_embs,
+            sparse_embeddings=sparse_embs,
+            qdrant_client=qdrant_client,
+            collection_name=collection_name,
+            company_id=company_id,
+            top_k=candidate_k,
+            source_type=source_type,
+            category=category,
+            language=language,
+            doc_type=doc_type,
+            date_from=date_from,
+        )
 
-    fused = _rrf_fusion(results_per_query)
+    with metrics.stage("ranking"):
+        fused = _rrf_fusion(results_per_query)
 
-    if reranker is not None:
-        final = _rerank(standalone, fused, reranker, min_rerank_score, top_k)
-    else:
-        # Senza reranker lo score RRF e' solo relativo: filtro per rapporto.
-        if fused:
-            top = fused[0].score
-            fused = [p for p in fused if p.score >= top * min_score_ratio]
-        final = fused[:top_k]
+        if reranker is not None:
+            final = _rerank(standalone, fused, reranker, min_rerank_score, top_k)
+        else:
+            # Senza reranker lo score RRF e' solo relativo: filtro per rapporto.
+            if fused:
+                top = fused[0].score
+                fused = [p for p in fused if p.score >= top * min_score_ratio]
+            final = fused[:top_k]
 
-    return _build_context(final, max_context_chars)
+        return _build_context(final, max_context_chars)
 
 
 # --------------------------------------------------------------------------- #
 # Step 0-1: query rewriting & expansion
 # --------------------------------------------------------------------------- #
 def rewrite_query(
-    query: str, history: list[dict] | None, openai_client: OpenAI, model: str) -> str:
+    query: str,
+    history: list[dict] | None,
+    openai_client: OpenAI,
+    model: str,
+    metrics: Metrics | None = None,
+) -> str:
     """La domanda resa autonoma con l'aiuto della cronologia ("the cause?" -> "the cause of error E05?").
     Senza cronologia, o se la chiamata fallisce, e' la domanda stessa."""
     if not history:
         return query
 
+    metrics = metrics or Metrics()
     recent = history[-6:]
     transcript = "\n".join(f"{m['role']}: {m['content']}" for m in recent)
     try:
-        response = openai_client.chat.completions.create(
-            model=model,
-            temperature=0,
-            messages=[
-                {"role": "system", "content": REWRITE_PROMPT},
-                {"role": "user", "content": f"History:\n{transcript}\n\nLast message: {query}"},
-            ],
-        )
+        with metrics.stage("rewrite"):
+            response = openai_client.chat.completions.create(
+                model=model,
+                temperature=0,
+                messages=[
+                    {"role": "system", "content": REWRITE_PROMPT},
+                    {"role": "user", "content": f"History:\n{transcript}\n\nLast message: {query}"},
+                ],
+            )
+        metrics.add_response("rewrite", response)
         rewritten = (response.choices[0].message.content or "").strip()
         return rewritten or query
     except Exception:
@@ -148,17 +165,36 @@ def rewrite_query(
         return query
 
 
-def _expand_query(query: str, openai_client: OpenAI, model: str) -> list[str]:
+def _expand_query(
+    query: str,
+    openai_client: OpenAI,
+    model: str,
+    metrics: Metrics | None = None,
+    redis: Redis | None = None,
+    company_id: str = "",
+) -> list[str]:
+    """La domanda piu' tre riformulazioni. Le riformulazioni di una domanda gia' fatta si leggono da Redis:
+    si risparmia la chiamata al modello e, essendo le stesse, anche tutti gli embedding sono in cache."""
+    metrics = metrics or Metrics()
+    kind = f"{EXPANSION_KIND}:{model}"
+    if redis is not None:
+        with metrics.stage("expansion"):
+            cached = redis.get_emb(company_id, query, kind)
+        if isinstance(cached, list) and cached and all(isinstance(q, str) and q.strip() for q in cached):
+            metrics.expansion_cached = True
+            return list(dict.fromkeys([query, *cached]))
     try:
-        response = openai_client.chat.completions.create(
-            model=model,
-            temperature=0,
-            response_format={"type": "json_object"},
-            messages=[
-                {"role": "system", "content": QUERY_EXPANSION_PROMPT},
-                {"role": "user", "content": query},
-            ],
-        )
+        with metrics.stage("expansion"):
+            response = openai_client.chat.completions.create(
+                model=model,
+                temperature=0,
+                response_format={"type": "json_object"},
+                messages=[
+                    {"role": "system", "content": QUERY_EXPANSION_PROMPT},
+                    {"role": "user", "content": query},
+                ],
+            )
+        metrics.add_response("expansion", response)
         raw = (response.choices[0].message.content or "").strip()
         raw = re.sub(r"^```(?:json)?|```$", "", raw).strip()
         data = json.loads(raw)
@@ -168,7 +204,10 @@ def _expand_query(query: str, openai_client: OpenAI, model: str) -> list[str]:
         reformulations = [q.strip() for q in reformulations if isinstance(q, str) and q.strip()][:3]
     except Exception:
         logger.exception("Query expansion failed, falling back to original query.")
-        return [query]
+        return [query]   # il ripiego non si salva: la prossima volta si riprova
+
+    if redis is not None and reformulations:
+        redis.set_emb(company_id, query, kind, reformulations)
 
     # Query originale per prima, senza duplicati (preserva l'ordine)
     return list(dict.fromkeys([query, *reformulations]))
@@ -184,7 +223,9 @@ def _embed_queries(
     openai_client: OpenAI,
     openai_emb_model: str,
     bm25_model: SparseTextEmbedding,
+    metrics: Metrics | None = None,
 ) -> tuple[list[list[float]], list[tuple[list[int], list[float]]]]:
+    metrics = metrics or Metrics()
     # Il nome del modello e' nella chiave: cambiando modello non si leggono vettori vecchi.
     dense_kind = f"dense:{openai_emb_model}"
     sparse_kind = "sparse:bm25"
@@ -193,29 +234,34 @@ def _embed_queries(
     sparse_by_q: dict[str, Any] = {}  # (indices, values): tupla da fastembed, lista dalla cache
     missed: list[str] = []
 
-    for q in queries:
-        dense = redis.get_emb(company_id, q, dense_kind)
-        sparse = redis.get_emb(company_id, q, sparse_kind)
-        if dense is not None and sparse is not None:
-            dense_by_q[q] = dense
-            sparse_by_q[q] = sparse
-            
-            logger.debug("Cache hit for query: %s", q)
-        else:
-            missed.append(q)
+    with metrics.stage("cache_lookup"):
+        for q in queries:
+            dense = redis.get_emb(company_id, q, dense_kind)
+            sparse = redis.get_emb(company_id, q, sparse_kind)
+            if dense is not None and sparse is not None:
+                dense_by_q[q] = dense
+                sparse_by_q[q] = sparse
+                metrics.cache_hits += 1
+                logger.debug("Cache hit for query: %s", q)
+            else:
+                missed.append(q)
+                metrics.cache_misses += 1
 
     if missed:
-        response = openai_client.embeddings.create(model=openai_emb_model, input=missed)
-        new_dense = [item.embedding for item in response.data]
-        # query_embed (non embed): pesi corretti per le query BM25
-        new_sparse = [
-            (r.indices.tolist(), r.values.tolist()) for r in bm25_model.query_embed(missed)
-        ]
-        for q, d, s in zip(missed, new_dense, new_sparse, strict=True):
-            redis.set_emb(company_id, q, dense_kind, d)
-            redis.set_emb(company_id, q, sparse_kind, s)
-            dense_by_q[q] = d
-            sparse_by_q[q] = s
+        with metrics.stage("embedding"):
+            response = openai_client.embeddings.create(model=openai_emb_model, input=missed)
+            new_dense = [item.embedding for item in response.data]
+            # query_embed (non embed): pesi corretti per le query BM25
+            new_sparse = [
+                (r.indices.tolist(), r.values.tolist()) for r in bm25_model.query_embed(missed)
+            ]
+        metrics.add_response("embedding", response)
+        with metrics.stage("cache_write"):
+            for q, d, s in zip(missed, new_dense, new_sparse, strict=True):
+                redis.set_emb(company_id, q, dense_kind, d)
+                redis.set_emb(company_id, q, sparse_kind, s)
+                dense_by_q[q] = d
+                sparse_by_q[q] = s
 
     # Stesso ordine di `queries`
     return [dense_by_q[q] for q in queries], [sparse_by_q[q] for q in queries]

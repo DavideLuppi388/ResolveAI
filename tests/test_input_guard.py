@@ -48,3 +48,69 @@ def test_documents_can_never_be_altered_by_the_configuration():
     risky = {"LOCATION", "NRP", "PHONE_NUMBER", "EMAIL_ADDRESS", "IP_ADDRESS", "US_DRIVER_LICENSE", "IT_DRIVER_LICENSE"}
     assert not risky & set(pii["config"]["entities"])
     assert not CONFIG.get("output", {}).get("guardrails")
+
+
+# ---------------------------------------------------------------------------
+# Controlli con il modello in un thread
+# ---------------------------------------------------------------------------
+def _guard_with(stages):
+    """Un InputGuard le cui fasi sono funzioni finte (testo) -> testo o eccezione."""
+    import threading
+
+    guard = InputGuard.__new__(InputGuard)
+    guard.threads = []
+
+    async def run(stage, text, history, metrics):
+        guard.threads.append((stage, threading.current_thread().name))
+        return stages[stage](text)
+
+    guard._run = run
+    return guard
+
+
+def test_the_model_checks_run_in_the_background_and_can_still_block():
+    import threading
+    import time
+
+    from backend.app.core.input_guard import GuardrailBlocked
+
+    release = threading.Event()
+
+    def slow_block(text):
+        release.wait(5)
+        raise GuardrailBlocked("Jailbreak", {}, text)
+
+    guard = _guard_with({"pre_flight": lambda t: t.replace("4111", "<CARD>"), "input": slow_block})
+    started = time.perf_counter()
+    pending = guard.begin("my card 4111")
+    assert time.perf_counter() - started < 1          # begin() non aspetta i controlli con il modello
+    assert pending.text == "my card <CARD>"           # ma il pre-controllo e' gia' fatto
+    release.set()
+    with pytest.raises(GuardrailBlocked):
+        pending.wait()
+    assert dict(guard.threads)["input"] == "input-guard"
+
+
+def test_a_pre_flight_block_stops_everything_before_the_model_checks():
+    from backend.app.core.input_guard import GuardrailBlocked
+
+    def block(text):
+        raise GuardrailBlocked("Moderation", {}, text)
+
+    guard = _guard_with({"pre_flight": block, "input": lambda t: t})
+    with pytest.raises(GuardrailBlocked):
+        guard.begin("something harmful")
+    assert [stage for stage, _ in guard.threads] == ["pre_flight"]   # i controlli con il modello non partono
+
+
+def test_check_waits_for_everything():
+    from backend.app.core.input_guard import GuardrailBlocked
+
+    guard = _guard_with({"pre_flight": lambda t: t, "input": lambda t: t + "!"})
+    assert guard.check("hello") == "hello"
+
+    def block(text):
+        raise GuardrailBlocked("Off Topic Prompts", {}, text)
+
+    with pytest.raises(GuardrailBlocked):
+        _guard_with({"pre_flight": lambda t: t, "input": block}).check("who won the world cup")
