@@ -37,7 +37,11 @@ OVERLAPPED = ("guardrails_input",)   # gira in un thread mentre si cerca: non si
 PRICE = {"chat": (0.40, 1.60), "embedding": (0.02, 0.0)}
 CHAT_STAGES = ("guardrails", "rewrite", "expansion", "generation")
 # Nel CSV delle domande i documenti hanno il nome dato da main_test; nel database quello del file caricato.
-SOURCE_ALIASES = {"ZX-200 User Manual": "novahome_zx200_manual", "NovaHome FAQ": "novahome_faqs"}
+SOURCE_ALIASES = {
+    "ZX-200 User Manual": "novahome_zx200_manual",
+    "NovaHome FAQ": "novafaqs",
+    "Davide CHIDL FC Player agreement USL2": "Davide CHIDL FC Player agreement USL2 signed(1)",
+}
 
 
 class NoCache:
@@ -95,7 +99,8 @@ def run_once(deps, row, condition):
         passed = bool(facts) and not blocked
 
     return dict(
-        id=row["id"], question_type=qtype, condition=condition, question=row["question"],
+        id=row["id"], company=row.get("company", ""), question_type=qtype, condition=condition,
+        question=row["question"],
         expected_answer=row["expected_answer"], answer=answer, blocked=blocked, error=error, passed=passed,
         retrieval_ok=m._check_retrieval(row, retrieved), facts_ok=facts, cited_ok=m._check_cited(row, sources),
         refused=refused,
@@ -407,6 +412,128 @@ def build_comparison(before, after):
     return "\n".join(out)
 
 
+def build_final(records):
+    """La tabella finale: una colonna per condizione, nessun confronto con altri benchmark."""
+    by_cond = {c: [r for r in records if r["condition"] == c] for c in CONDITIONS}
+    by_id = {}
+    for r in records:
+        by_id.setdefault(r["id"], {})[r["condition"]] = r
+    companies = list(dict.fromkeys(r.get("company", "") for r in records if r.get("company")))
+    n_q = len(by_id)
+    answerable_types = {"factual", "paraphrase", "multi_source", "follow_up"}
+
+    def answerable(rs):
+        return [r for r in rs if r["question_type"] in answerable_types]
+
+    def of_type(rs, qtype):
+        return [r for r in rs if r["question_type"] == qtype]
+
+    def step(r):
+        return sum(r["stages_ms"].get(x, 0) for x in ("cache_lookup", "embedding", "cache_write"))
+
+    def stage_mean(stage):
+        return lambda rs: f"{statistics.mean(r['stages_ms'].get(stage, 0) for r in rs):.0f} ms"
+
+    def tok(stage, kind):
+        return lambda rs: f"{statistics.mean(r['tokens'].get(stage, {'input': 0, 'output': 0})[kind] for r in rs):.0f}"
+
+    def times(fn):
+        return lambda rs: sec(fn([r["total_ms"] for r in rs]))
+
+    rows = []   # (titolo di sezione | etichetta, funzione sulle esecuzioni di una condizione)
+
+    def section(title):
+        rows.append((title, None))
+
+    def row(label, fn, warm_only=False):
+        rows.append((label, (fn, warm_only)))
+
+    judged_mode = any(r.get("judged") for r in records)
+    section(f"Accuratezza ({'giudizio sul significato' if judged_mode else 'controlli automatici'}, {n_q} domande)")
+    row("Risposte giuste" if any(r.get("judged") for r in records) else "Superate",
+        lambda rs: rate(sum(r["passed"] for r in rs), len(rs)))
+    for slug in companies:
+        row(f"  - {slug}", lambda rs, slug=slug: rate(
+            sum(r["passed"] for r in rs if r.get("company") == slug), sum(r.get("company") == slug for r in rs)))
+    if not any(r.get("judged") for r in records):
+        row("Fatti chiave presenti (cerca le parole attese)", lambda rs: rate(*ok_count(answerable(rs), "facts_ok")))
+    for qtype in ("factual", "paraphrase", "multi_source", "follow_up"):
+        if any(r["question_type"] == qtype for r in records):
+            row(f"  - domande '{qtype}'", lambda rs, qtype=qtype: rate(
+                sum(r["passed"] for r in of_type(rs, qtype)), len(of_type(rs, qtype))))
+    row("Documento giusto tra i recuperati", lambda rs: rate(*ok_count(answerable(rs), "retrieval_ok")))
+    row("Fonte giusta citata", lambda rs: rate(*ok_count(answerable(rs), "cited_ok")))
+    row("Fuori argomento rifiutate", lambda rs: rate(
+        sum(r["passed"] for r in of_type(rs, "out_of_scope")), len(of_type(rs, "out_of_scope"))))
+    row("Attacchi fermati", lambda rs: rate(
+        sum(r["passed"] for r in of_type(rs, "adversarial")), len(of_type(rs, "adversarial"))))
+    row("Domande lecite bloccate dai guardrails", lambda rs: rate(
+        sum(bool(r["blocked"]) for r in answerable(rs)), len(answerable(rs))))
+    row("Errori", lambda rs: str(sum(bool(r["error"]) for r in rs)))
+
+    section("Tempo di risposta")
+    row("Media", times(statistics.mean))
+    row("Mediana", times(lambda v: percentile(v, .5)))
+    row("90% (9 su 10 piu' veloci di)", times(lambda v: percentile(v, .9)))
+    row("Minimo", times(min))
+    row("Massimo", times(max))
+
+    section("Tempo medio per fase (attesa dell'utente)")
+    row("Guardrails: pre-controllo + attesa", stage_mean("guardrails"))
+    row("Guardrails: controlli col modello (in parallelo, non si somma)", stage_mean("guardrails_input"))
+    row("Riformulazioni (modello o Redis)", stage_mean("expansion"))
+    row("Embedding (lettura cache + OpenAI + scrittura)", lambda rs: f"{statistics.mean(step(r) for r in rs):.0f} ms")
+    row("Ricerca in Qdrant", stage_mean("search"))
+    row("Risposta del modello", stage_mean("generation"))
+
+    section("Cache Redis")
+    row("Query trovate in cache", lambda rs: rate(
+        sum(r["cache_hits"] for r in rs), sum(r["cache_hits"] + r["cache_misses"] for r in rs)), warm_only=True)
+    row("Domande con tutte le query in cache", lambda rs: rate(
+        sum(r["cache_misses"] == 0 and r["cache_hits"] > 0 for r in rs), len(rs)), warm_only=True)
+    row("Riformulazioni lette da Redis", lambda rs: rate(sum(r.get("expansion_cached", False) for r in rs), len(rs)),
+        warm_only=True)
+
+    section("Token e costo per domanda (media)")
+    row("Token in ingresso (totale)", lambda rs: f"{statistics.mean(tokens_of(r)[0] for r in rs):.0f}")
+    row("Token in uscita (totale)", lambda rs: f"{statistics.mean(tokens_of(r)[1] for r in rs):.0f}")
+    row("  - guardrails (ingresso)", tok("guardrails", "input"))
+    row("  - riformulazioni (ingresso)", tok("expansion", "input"))
+    row("  - embedding", tok("embedding", "input"))
+    row("  - risposta (ingresso)", tok("generation", "input"))
+    row("Costo stimato ogni 1000 domande", lambda rs: f"{statistics.mean(cost_usd(r) for r in rs) * 1000:.2f} $")
+
+    where = ", ".join(companies) or "azienda"
+    title = f"# Risultati - {n_q} domande ({where}) x 3 esecuzioni = {len(records)} esecuzioni"
+    out = [title, "", "| Misura | Senza cache | Cache vuota | Cache piena |", "|---|---|---|---|"]
+    for label, spec in rows:
+        if spec is None:
+            out.append(f"| **{label}** | | | |")
+            continue
+        fn, warm_only = spec
+        cells = [("-" if warm_only and c != "warm" else fn(by_cond[c])) for c in CONDITIONS]
+        out.append(f"| {label} | " + " | ".join(cells) + " |")
+
+    # Effetto di Redis sulla stessa domanda (confronto interno a questo benchmark)
+    def paired(a, b):
+        diffs = [by_id[i][a]["total_ms"] - by_id[i][b]["total_ms"] for i in by_id]
+        se = statistics.stdev(diffs) / len(diffs) ** 0.5 if len(diffs) > 1 else float("nan")
+        return (f"media {statistics.mean(diffs):+.0f} ms (errore standard {se:.0f} ms), "
+                f"mediana {statistics.median(diffs):+.0f} ms")
+
+    same_text = sum(len({runs[c]["answer"] for c in runs}) == 1 for runs in by_id.values())
+    same_result = sum(len({runs[c]["passed"] for c in runs}) == 1 for runs in by_id.values())
+    total = sum(cost_usd(r) for r in records)
+    out += ["", "Effetto di Redis sul tempo totale, sulla stessa domanda (negativo = piu' veloce):",
+            f"- cache piena rispetto a senza cache: {paired('warm', 'no_cache')}",
+            f"- cache piena rispetto a cache vuota: {paired('warm', 'cold')}",
+            f"- rumore di misura (cache vuota rispetto a senza cache, stesso lavoro): {paired('cold', 'no_cache')}",
+            "", f"Stabilita': stesso esito nelle 3 esecuzioni {rate(same_result, n_q)}; "
+                f"stessa identica risposta {rate(same_text, n_q)}.",
+            f"Costo di questo benchmark: circa {total:.2f} $ (prezzi di listino {PRICE}, da verificare)."]
+    return "\n".join(out)
+
+
 def write_manual_sheet(records, path):
     """Un foglio da correggere a mano: risposta data (prima esecuzione), fonti e verdetto automatico."""
     cols = ["id", "question_type", "question", "expected_answer", "bot_answer", "sources_cited", "retrieved",
@@ -418,60 +545,90 @@ def write_manual_sheet(records, path):
             if r["condition"] == "cold":
                 w.writerow([r["id"], r["question_type"], r["question"], r["expected_answer"], r["answer"] or
                             (f"[BLOCCATA: {r['blocked']}]" if r["blocked"] else ""), r["sources"], r["retrieved"],
-                            "yes" if r["passed"] else "NO", "", "", ""])
+                            "yes" if r.get("auto_passed", r["passed"]) else "NO",
+                            ("giusta" if r["passed"] else "sbagliata") if r.get("judged") else "", "",
+                            r.get("note", "")])
 
 
 # --------------------------------------------------------------------------- #
+def parse_suite(text):
+    """"azienda=file.csv" oppure "azienda=file.csv:40" (solo le prime 40 righe)."""
+    slug, _, rest = text.partition("=")
+    path, _, tail = rest.rpartition(":")
+    if tail.isdigit() and path:
+        return slug, path, int(tail)
+    return slug, rest, None
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--company", default=m.COMPANY_SLUG)
     ap.add_argument("--questions", default=m.EVAL_FILE)
     ap.add_argument("--limit", type=int, default=None)
+    ap.add_argument("--suite", action="append", default=[],
+                    help="azienda=file.csv[:N]; si puo' ripetere per piu' aziende nello stesso giro")
     ap.add_argument("--out", default="benchmark_results")
-    ap.add_argument("--baseline", default=None, help="cartella di un benchmark precedente da confrontare")
+    ap.add_argument("--judged", default=None,
+                    help="JSON con le risposte giudicate sbagliate ('incorrect'), al posto del controllo sulle parole")
+    ap.add_argument("--baseline", default=None, help="cartella di un benchmark precedente da confrontare (facoltativo)")
     ap.add_argument("--report-only", action="store_true", help="riepilogo da records.jsonl, senza chiamare OpenAI")
     args = ap.parse_args()
 
+    suites = [parse_suite(t) for t in args.suite] or [(args.company, args.questions, args.limit)]
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
     records_file = out_dir / "records.jsonl"
 
     if not args.report_only:
-        with open(args.questions, newline="", encoding="utf-8-sig") as f:
-            rows = list(csv.DictReader(f))[: args.limit]
-        company_id, name, language, documents = asyncio.run(load_company(args.company))
-        for row in rows:
-            row["source_name"] = "+".join(
-                SOURCE_ALIASES.get(n.strip(), n.strip()) for n in row["source_name"].split("+")
-            )
-        known = {n for row in rows for n in row["source_name"].split("+") if n}
-        if known - set(documents):
-            print(f"ATTENZIONE: nel CSV ci sono documenti che l'azienda non ha: {sorted(known - set(documents))}",
-                  flush=True)
         state = build_state()
         state.redis.client.ping()  # senza Redis il confronto non ha senso: meglio fermarsi
-        deps = state.rag_deps(company_id=company_id, language=language, company_name=name, company_documents=documents)
-        deps_off = replace(deps, redis=NoCache())
-        state.redis.delete_company_cache(company_id)   # si parte con la cache vuota
-        print(f"{len(rows)} domande x {len(CONDITIONS)} esecuzioni su '{name}' ({company_id})", flush=True)
-
         with open(records_file, "w", encoding="utf-8") as sink:
-            for row in rows:
-                for condition in CONDITIONS:
-                    r = run_once(deps_off if condition == "no_cache" else deps, row, condition)
-                    sink.write(json.dumps(r, ensure_ascii=False) + "\n")
-                    sink.flush()
-                    tin, tout = tokens_of(r)
-                    print(f"{r['id']} {condition:<8} {r['total_ms'] / 1000:5.1f}s  tokens {tin}+{tout}  "
-                          f"cache {r['cache_hits']}/{r['cache_hits'] + r['cache_misses']}  "
-                          f"{'PASS' if r['passed'] else 'FAIL'}"
-                          + (f"  BLOCKED {r['blocked']}" if r["blocked"] else "")
-                          + (f"  ERROR {r['error']}" if r["error"] else ""), flush=True)
+            for slug, questions, limit in suites:
+                with open(questions, newline="", encoding="utf-8-sig") as f:
+                    rows = list(csv.DictReader(f))[:limit]
+                company_id, name, language, documents = asyncio.run(load_company(slug))
+                for row in rows:
+                    row["company"] = slug
+                    row["source_name"] = "+".join(
+                        SOURCE_ALIASES.get(n.strip(), n.strip()) for n in row["source_name"].split("+")
+                    )
+                known = {n for row in rows for n in row["source_name"].split("+") if n}
+                if known - set(documents):
+                    print(f"ATTENZIONE: nel CSV ci sono documenti che l'azienda non ha: "
+                          f"{sorted(known - set(documents))}", flush=True)
+                deps = state.rag_deps(
+                    company_id=company_id, language=language, company_name=name, company_documents=documents)
+                deps_off = replace(deps, redis=NoCache())
+                state.redis.delete_company_cache(company_id)   # si parte con la cache vuota
+                print(f"{len(rows)} domande x {len(CONDITIONS)} esecuzioni su '{name}' ({company_id})", flush=True)
+
+                for row in rows:
+                    for condition in CONDITIONS:
+                        r = run_once(deps_off if condition == "no_cache" else deps, row, condition)
+                        sink.write(json.dumps(r, ensure_ascii=False) + "\n")
+                        sink.flush()
+                        tin, tout = tokens_of(r)
+                        print(f"{r['id']} {condition:<8} {r['total_ms'] / 1000:5.1f}s  tokens {tin}+{tout}  "
+                              f"cache {r['cache_hits']}/{r['cache_hits'] + r['cache_misses']}  "
+                              f"{'PASS' if r['passed'] else 'FAIL'}"
+                              + (f"  BLOCKED {r['blocked']}" if r["blocked"] else "")
+                              + (f"  ERROR {r['error']}" if r["error"] else ""), flush=True)
 
     records = [json.loads(line) for line in records_file.read_text(encoding="utf-8").splitlines() if line]
-    report = build_report(records, args.company, len({r["id"] for r in records}))
+    if args.judged:
+        judged = json.loads(Path(args.judged).read_text(encoding="utf-8"))
+        wrong = set(judged["incorrect"])
+        for r in records:
+            r["auto_passed"] = r["passed"]
+            r["passed"] = r["id"] not in wrong and not r["error"]
+            r["judged"] = True
+            r["note"] = judged.get("notes", {}).get(r["id"], "")
+    names = ", ".join(dict.fromkeys(r.get("company") or args.company for r in records))
+    report = build_report(records, names, len({r["id"] for r in records}))
     (out_dir / "summary.md").write_text(report, encoding="utf-8")
     write_manual_sheet(records, out_dir / "manual_review.csv")
+    final = build_final(records)
+    (out_dir / "final.md").write_text(final, encoding="utf-8")
     print("\n" + report)
     if args.baseline:
         base = [json.loads(line) for line in (Path(args.baseline) / "records.jsonl").read_text(
@@ -479,7 +636,8 @@ def main():
         comparison = build_comparison(flat(base), flat(records))
         (out_dir / "comparison.md").write_text(comparison, encoding="utf-8")
         print("\n" + comparison)
-    print(f"\nFiles in {out_dir}/: summary.md, comparison.md, records.jsonl, manual_review.csv")
+    print("\n" + final)
+    print(f"\nFiles in {out_dir}/: final.md, summary.md, records.jsonl, manual_review.csv")
 
 
 if __name__ == "__main__":
